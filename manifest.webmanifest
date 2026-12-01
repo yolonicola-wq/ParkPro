@@ -1,0 +1,13 @@
+{
+  "name": "ParkPro Zürich",
+  "short_name": "ParkPro",
+  "description": "Die beste Suchrunde für einen Parkplatz in Zürich.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb",
+  "lang": "de-CH",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

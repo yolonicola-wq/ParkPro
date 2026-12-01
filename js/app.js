@@ -1,0 +1,496 @@
+import { CATEGORIES, loadParking, loadGarages, loadLiveOccupancy, spotsWithin } from './data.js';
+import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
+import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
+import { circlePolygon, haversine } from './geo.js';
+
+const ZURICH = { lon: 8.5417, lat: 47.3769 };
+const STYLE = 'https://tiles.openfreemap.org/styles/positron';
+const GRAPH_MARGIN = 350; // m Strassennetz über den Fussweg-Radius hinaus
+const GARAGE_PENALTY = 180; // s: Parkhaus ist "worst case" (kostet, Umweg)
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const state = {
+  spots: [], garages: [], live: null,
+  dest: null, origin: null,
+  graph: null, graphKey: null,
+  result: null,
+};
+
+// ---------------------------------------------------------------- Einstellungen
+function readOpts() {
+  const cats = [...document.querySelectorAll('#catChips input:checked')].map(i => +i.value);
+  const p = $('pressure').value;
+  const h = parseFloat($('carHeight').value);
+  return {
+    cats,
+    duration: +$('duration').value,
+    maxWalk: +$('maxWalk').value,
+    allowGarage: $('allowGarage').checked,
+    pressure: p === 'auto' ? autoPressure() : p,
+    pressureAuto: p === 'auto',
+    carHeight: Number.isFinite(h) ? h : null,
+    startMode: $('startMode').value,
+    garagePenalty: GARAGE_PENALTY,
+  };
+}
+
+const SETTINGS_KEY = 'parkpro.settings.v1';
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+      cats: readOpts().cats, duration: $('duration').value, maxWalk: $('maxWalk').value,
+      allowGarage: $('allowGarage').checked, pressure: $('pressure').value,
+      carHeight: $('carHeight').value, startMode: $('startMode').value,
+    }));
+  } catch { /* Speicher nicht verfügbar */ }
+}
+function restoreSettings() {
+  let s;
+  try { s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); } catch { s = null; }
+  if (!s) return;
+  document.querySelectorAll('#catChips input').forEach(i => { i.checked = s.cats?.includes(+i.value) ?? i.checked; });
+  for (const k of ['duration', 'maxWalk', 'pressure', 'carHeight', 'startMode']) if (s[k] != null) $(k).value = s[k];
+  if (s.allowGarage != null) $('allowGarage').checked = s.allowGarage;
+}
+
+// ---------------------------------------------------------------- Status
+let statusTimer;
+function status(msg, { error = false, ms = 0 } = {}) {
+  const el = $('status');
+  clearTimeout(statusTimer);
+  if (!msg) { el.hidden = true; return; }
+  el.textContent = msg; el.hidden = false; el.classList.toggle('error', error);
+  if (ms) statusTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ---------------------------------------------------------------- Karte
+const map = new maplibregl.Map({
+  container: 'map', style: STYLE, center: [ZURICH.lon, ZURICH.lat], zoom: 13, attributionControl: { compact: true },
+});
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: true }), 'top-right');
+
+const destMarker = new maplibregl.Marker({ color: '#dc2626' });
+const startMarker = new maplibregl.Marker({ color: '#16a34a', scale: 0.8 });
+
+function arrowImage() {
+  const size = 32, c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(11, 8); ctx.lineTo(21, 16); ctx.lineTo(11, 24); ctx.stroke();
+  return ctx.getImageData(0, 0, size, size);
+}
+
+const empty = { type: 'FeatureCollection', features: [] };
+
+map.on('load', () => {
+  map.addImage('pp-arrow', arrowImage(), { pixelRatio: 2 });
+  map.addSource('walk', { type: 'geojson', data: empty });
+  map.addSource('spots', { type: 'geojson', data: empty });
+  map.addSource('route', { type: 'geojson', data: empty, lineMetrics: true });
+  map.addSource('routeSpots', { type: 'geojson', data: empty });
+  map.addSource('garages', { type: 'geojson', data: empty });
+
+  map.addLayer({ id: 'walk-fill', type: 'fill', source: 'walk', paint: { 'fill-color': '#2563eb', 'fill-opacity': 0.05 } });
+  map.addLayer({ id: 'walk-line', type: 'line', source: 'walk', paint: { 'line-color': '#2563eb', 'line-opacity': 0.5, 'line-dasharray': [2, 2], 'line-width': 1.5 } });
+
+  const catColor = ['match', ['get', 'cat'], ...CATEGORIES.flatMap(c => [c.id, c.color]), '#888'];
+  map.addLayer({
+    id: 'spots', type: 'circle', source: 'spots', minzoom: 13.5,
+    paint: {
+      'circle-color': catColor, 'circle-opacity': 0.35,
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 1.5, 18, 5],
+    },
+  });
+
+  map.addLayer({
+    id: 'route-casing', type: 'line', source: 'route',
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 7, 18, 14] },
+  });
+  map.addLayer({
+    id: 'route', type: 'line', source: 'route',
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-width': ['interpolate', ['linear'], ['zoom'], 13, 4, 18, 9],
+      'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, '#16a34a', 0.5, '#2563eb', 1, '#7c3aed'],
+    },
+  });
+  map.addLayer({
+    id: 'route-arrows', type: 'symbol', source: 'route',
+    layout: {
+      'symbol-placement': 'line', 'symbol-spacing': 60, 'icon-image': 'pp-arrow',
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.5, 18, 1], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+    },
+  });
+
+  map.addLayer({
+    id: 'routeSpots', type: 'circle', source: 'routeSpots',
+    paint: {
+      'circle-color': catColor, 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1,
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 2.5, 18, 7],
+    },
+  });
+
+  map.addLayer({
+    id: 'garages', type: 'circle', source: 'garages',
+    paint: {
+      'circle-radius': ['case', ['get', 'plan'], 13, 9],
+      'circle-color': ['match', ['get', 'state'], 'ok', '#16a34a', 'low', '#d97706', 'full', '#dc2626', '#64748b'],
+      'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2,
+    },
+  });
+  map.addLayer({
+    id: 'garage-labels', type: 'symbol', source: 'garages',
+    layout: {
+      'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
+      'text-allow-overlap': true,
+    },
+    paint: { 'text-color': '#ffffff' },
+  });
+
+  map.on('click', 'garages', (e) => {
+    const p = e.features[0].properties;
+    new maplibregl.Popup({ offset: 12 }).setLngLat(e.lngLat)
+      .setHTML(`<b>${esc(p.name)}</b><br>${esc(p.info)}`).addTo(map);
+    e.preventDefault();
+  });
+  map.on('mouseenter', 'garages', () => { map.getCanvas().style.cursor = 'pointer'; });
+  map.on('mouseleave', 'garages', () => { map.getCanvas().style.cursor = ''; });
+
+  map.on('click', (e) => {
+    if (e.defaultPrevented) return;
+    setDestination({ lon: e.lngLat.lng, lat: e.lngLat.lat, label: 'Punkt auf der Karte' });
+  });
+
+  dataReady.then(() => {
+    map.getSource('spots').setData({
+      type: 'FeatureCollection',
+      features: state.spots.map(s => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat } })),
+    });
+    renderGarages();
+  });
+});
+
+// ---------------------------------------------------------------- Daten laden
+const dataReady = (async () => {
+  try {
+    status('Lade Parkplatzdaten …');
+    [state.spots, state.garages] = await Promise.all([loadParking(), loadGarages()]);
+    await attachGarageHeights(state.garages).catch(() => {}); // Einfahrtshöhen aus OSM (optional)
+    status(`${state.spots.length.toLocaleString('de-CH')} Parkplätze geladen`, { ms: 2000 });
+  } catch (e) {
+    status(e.message, { error: true });
+    throw e;
+  }
+})();
+
+async function refreshLive() {
+  try {
+    state.live = await loadLiveOccupancy();
+    renderGarages();
+    if (state.result) replan();
+  } catch {
+    state.live = null; // Plan B funktioniert auch ohne Live-Daten
+  }
+}
+refreshLive();
+setInterval(refreshLive, 2 * 60 * 1000);
+
+// ---------------------------------------------------------------- Suche (Nominatim)
+async function geocode(q) {
+  const url = new URL('https://nominatim.openstreetmap.org/search');
+  url.search = new URLSearchParams({
+    format: 'jsonv2', q: /zürich|zurich/i.test(q) ? q : `${q}, Zürich`, limit: '6', countrycodes: 'ch', viewbox: '8.44,47.44,8.63,47.32', bounded: '1', addressdetails: '0',
+  });
+  const res = await fetch(url, { headers: { 'Accept-Language': 'de' } });
+  if (!res.ok) throw new Error('Adresssuche nicht erreichbar');
+  return res.json();
+}
+
+$('searchForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const q = $('destInput').value.trim();
+  const list = $('suggestions');
+  if (!q) return;
+  try {
+    status('Suche Adresse …');
+    const hits = await geocode(q);
+    status(null);
+    if (!hits.length) { status('Keine Adresse in Zürich gefunden', { error: true, ms: 3000 }); list.hidden = true; return; }
+    if (hits.length === 1) { pickHit(hits[0]); return; }
+    list.innerHTML = hits.map((h, i) => {
+      const [first, ...rest] = h.display_name.split(', ');
+      return `<li tabindex="0" data-i="${i}">${esc(first)}<small>${esc(rest.slice(0, 3).join(', '))}</small></li>`;
+    }).join('');
+    list.hidden = false;
+    list.querySelectorAll('li').forEach(li => {
+      const go = () => pickHit(hits[+li.dataset.i]);
+      li.addEventListener('click', go);
+      li.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    });
+  } catch (e) {
+    status(e.message, { error: true, ms: 4000 });
+  }
+});
+
+function pickHit(h) {
+  $('suggestions').hidden = true;
+  const label = h.display_name.split(', ').slice(0, 2).join(', ');
+  $('destInput').value = label;
+  setDestination({ lon: +h.lon, lat: +h.lat, label });
+}
+
+// ---------------------------------------------------------------- Planung
+async function setDestination(dest) {
+  state.dest = dest;
+  if (window.innerWidth < 820) $('settings').open = false; // auf dem Handy Platz für die Ergebnisse
+  destMarker.setLngLat([dest.lon, dest.lat]).addTo(map);
+  $('panel').classList.remove('collapsed');
+  await plan();
+}
+
+function getPosition() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      p => resolve({ lon: p.coords.longitude, lat: p.coords.latitude }),
+      () => resolve(null), { timeout: 8000, maximumAge: 60000 });
+  });
+}
+
+let planSeq = 0;
+async function plan() {
+  if (!state.dest) return;
+  const seq = ++planSeq;
+  const opts = readOpts();
+  const dest = state.dest;
+  try {
+    await dataReady;
+    const radius = opts.maxWalk + GRAPH_MARGIN;
+    const key = `${dest.lon.toFixed(5)},${dest.lat.toFixed(5)}`;
+    if (!state.graph || state.graphKey !== key || state.graph.radius < radius) {
+      status('Lade Strassennetz (OpenStreetMap) …');
+      const loadRadius = Math.max(radius, 750);
+      const graph = await loadStreetGraph(dest.lon, dest.lat, loadRadius);
+      if (seq !== planSeq) return;
+      graph.radius = loadRadius;
+      snapSpots(graph, spotsWithin(state.spots, dest.lon, dest.lat, loadRadius + 50));
+      state.graph = graph; state.graphKey = key;
+    }
+    state.origin = null;
+    if (opts.startMode === 'gps') {
+      status('Bestimme Standort …');
+      state.origin = await getPosition();
+      if (!state.origin) status('Standort nicht verfügbar – starte beim Ziel', { ms: 3000 });
+    }
+    if (seq !== planSeq) return;
+    replan();
+    fitToResult();
+  } catch (e) {
+    console.error(e);
+    status('Fehler: ' + e.message, { error: true, ms: 6000 });
+  }
+}
+
+function replan() {
+  if (!state.graph || !state.dest) return;
+  const opts = readOpts();
+  const t0 = performance.now();
+  const n = evaluateSegments(state.graph, state.dest, opts);
+  const garages = rankGarages(state.garages, state.live, state.dest, opts).filter(g => !g.tooLow);
+  const usable = garages.filter(g => !g.full);
+  const planB = opts.allowGarage ? usable[0] : null;
+  const planC = opts.allowGarage ? usable[1] : null;
+
+  let loop = null;
+  if (opts.cats.length && n > 0) {
+    const start = pickStart(state.graph, state.dest, state.origin, nearestNode);
+    loop = planSearchLoop(state.graph, start, opts, planB);
+    loop.start = start;
+  }
+  state.result = { opts, loop, planB, planC, garages, candidates: n, ms: performance.now() - t0 };
+  status(null);
+  renderResult();
+}
+
+// ---------------------------------------------------------------- Darstellung
+function routeCoords(route) {
+  const { edges, segs } = state.graph;
+  const coords = [];
+  for (const eid of route) {
+    const e = edges[eid];
+    const c = segs[e.seg].coords;
+    const part = e.reverse ? [...c].reverse() : c;
+    for (const p of part) {
+      const last = coords[coords.length - 1];
+      if (!last || last[0] !== p[0] || last[1] !== p[1]) coords.push(p);
+    }
+  }
+  return coords;
+}
+
+/** Google-Maps-Link mit Wegpunkten entlang der Runde (max. 8 Wegpunkte). */
+function googleMapsUrl(route) {
+  const { edges, segs } = state.graph;
+  const mids = route.map(eid => {
+    const c = segs[edges[eid].seg].coords;
+    return c[Math.floor(c.length / 2)];
+  });
+  const lastEdge = edges[route[route.length - 1]];
+  const end = state.graph.nodes[lastEdge.to];
+  const maxWp = 8;
+  const wps = [];
+  if (mids.length > 1) {
+    const step = Math.max(1, Math.ceil((mids.length - 1) / maxWp));
+    for (let i = 0; i < mids.length - 1 && wps.length < maxWp; i += step) wps.push(mids[i]);
+  }
+  const fmt = ([lon, lat]) => `${lat.toFixed(6)},${lon.toFixed(6)}`;
+  const p = new URLSearchParams({ api: '1', destination: fmt([end.lon, end.lat]), travelmode: 'driving' });
+  if (wps.length) p.set('waypoints', wps.map(fmt).join('|'));
+  return 'https://www.google.com/maps/dir/?' + p.toString();
+}
+
+function garageNavUrl(g) {
+  return 'https://www.google.com/maps/dir/?' + new URLSearchParams({ api: '1', destination: `${g.lat},${g.lon}`, travelmode: 'driving' });
+}
+
+function garageState(g) {
+  const l = g.live ?? (g.pls ? state.live?.get(g.pls) : null);
+  if (!l) return { state: 'unknown', text: 'Belegung unbekannt', short: 'P' };
+  if (!l.open || l.free === 0) return { state: 'full', text: l.open ? 'voll' : 'geschlossen', short: '0' };
+  if (l.free < 10) return { state: 'low', text: `nur ${l.free} frei`, short: String(l.free) };
+  return { state: 'ok', text: `${l.free} frei`, short: String(l.free) };
+}
+
+function renderGarages() {
+  if (!map.getSource('garages')) return;
+  const planIds = new Set([state.result?.planB?.name, state.result?.planC?.name].filter(Boolean));
+  map.getSource('garages').setData({
+    type: 'FeatureCollection',
+    features: state.garages.map(g => {
+      const s = garageState(g);
+      const info = [`${s.text}`, `${g.plaetze} Plätze`, g.maxheight ? `Einfahrt max. ${g.maxheight} m` : null, g.adresse].filter(Boolean).join(' · ');
+      return {
+        type: 'Feature', geometry: { type: 'Point', coordinates: [g.lon, g.lat] },
+        properties: { name: g.name, state: s.state, label: s.short, info, plan: planIds.has(g.name) },
+      };
+    }),
+  });
+}
+
+const fmtMin = (s) => `${Math.max(1, Math.round(s / 60))} min`;
+const fmtDist = (m) => m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`;
+
+function renderResult() {
+  const r = state.result;
+  const { loop, opts } = r;
+  const dest = state.dest;
+
+  map.getSource('walk').setData(circlePolygon(dest.lon, dest.lat, opts.maxWalk / 1.25));
+  if (loop && loop.route.length) {
+    map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: routeCoords(loop.route) }, properties: {} });
+    const seen = new Set();
+    const feats = [];
+    for (const eid of loop.route) {
+      const seg = state.graph.segs[state.graph.edges[eid].seg];
+      if (!seg.val || seen.has(seg.id)) continue;
+      seen.add(seg.id);
+      for (const s of seg.val.spots) feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat } });
+    }
+    map.getSource('routeSpots').setData({ type: 'FeatureCollection', features: feats });
+    const st = state.graph.nodes[loop.start];
+    startMarker.setLngLat([st.lon, st.lat]).addTo(map);
+  } else {
+    map.getSource('route').setData(empty);
+    map.getSource('routeSpots').setData(empty);
+    startMarker.remove();
+  }
+  renderGarages();
+
+  const pressureTxt = opts.pressureAuto ? `${opts.pressure} (automatisch nach Tageszeit)` : opts.pressure;
+  let html = `<div class="dest-title">📍 ${esc(dest.label || 'Ziel')}</div>`;
+
+  // Plan A
+  if (!opts.cats.length) {
+    html += `<div class="plan"><p class="meta">Keine Strassenparkplätze gewählt – nur Parkhäuser.</p></div>`;
+  } else if (!loop || !loop.route.length) {
+    html += `<div class="plan"><header><span class="badge">Plan A</span><h3>Keine Suchrunde</h3></header>
+      <p class="meta">${r.candidates ? 'Ein Parkhaus ist hier klar schneller als die Suche auf der Strasse.' : `Keine passenden Strassenparkplätze innerhalb von ${opts.maxWalk} m Fussweg${opts.duration > 60 ? ' für diese Parkdauer (Blaue Zone erlaubt nur 1 h)' : ''}.`}</p></div>`;
+  } else {
+    const chance = loop.pFound > 0.95 ? '> 95' : Math.round(loop.pFound * 100);
+    html += `<div class="plan primary">
+      <header><span class="badge">Plan A</span><h3>Suchrunde Strasse</h3></header>
+      <div class="stats">
+        <div class="stat"><b>${fmtDist(loop.dist)}</b><span>Runde</span></div>
+        <div class="stat"><b>${loop.spotsPassed}</b><span>passende Plätze</span></div>
+        <div class="stat"><b>${chance} %</b><span>Chance</span></div>
+      </div>
+      <p class="meta">≈ ${fmtMin(loop.driveTime)} Fahrt · erwartet ≈ ${fmtMin(loop.expectedTotal)} bis du am Ziel bist${loop.reused ? ` · ${loop.reused}× doppelt (unvermeidbar)` : ' · keine doppelten Wege'}</p>
+      ${loop.garageFaster && r.planB ? `<p class="meta free-low">Tipp: Bei diesem Parkdruck ist das Parkhaus ${esc(r.planB.name)} vermutlich schneller (≈ ${fmtMin(loop.garageDirect)}).</p>` : ''}
+      <div class="legend">${CATEGORIES.filter(c => opts.cats.includes(c.id)).map(c => `<span><i style="--c:${c.color}"></i>${c.label}</span>`).join('')}</div>
+      <div class="actions">
+        <a class="btn primary" href="${esc(googleMapsUrl(loop.route))}" target="_blank" rel="noopener">Runde in Google Maps</a>
+      </div>
+    </div>`;
+  }
+
+  // Plan B / C
+  const garageCard = (g, badge, primary) => {
+    const s = garageState(g);
+    const cls = { ok: 'free-ok', low: 'free-low', full: 'free-full' }[s.state] || '';
+    return `<div class="plan${primary ? ' primary' : ''}">
+      <header><span class="badge">${badge}</span><h3>🅿️ ${esc(g.name)}</h3></header>
+      <p class="meta"><span class="${cls}">${esc(s.text)}</span> · ${g.plaetze} Plätze · ${fmtDist(g.walk)} zu Fuss (≈ ${fmtMin(g.walk / 1.3)})</p>
+      <p class="meta">${esc(g.adresse)}${g.maxheight ? ` · Einfahrt max. ${g.maxheight} m` : ''}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
+      <div class="actions">
+        <a class="btn" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">Navigation</a>
+        ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">Details</a>` : ''}
+      </div>
+    </div>`;
+  };
+  const hasA = loop && loop.route.length;
+  if (opts.allowGarage) {
+    if (r.planB) html += garageCard(r.planB, hasA ? 'Plan B' : 'Plan A', !hasA);
+    if (r.planC) html += garageCard(r.planC, hasA ? 'Plan C' : 'Plan B', false);
+    if (!r.planB) html += `<div class="plan"><p class="meta">Kein freies Parkhaus in Gehdistanz gefunden.</p></div>`;
+  }
+
+  html += `<p class="note">Annahme Parkdruck: ${esc(pressureTxt)}. Die Chance ist geschätzt – live-Daten zur Belegung von Strassenparkplätzen gibt es (noch) nicht. Berechnet in ${Math.round(r.ms)} ms.</p>`;
+  $('results').innerHTML = html;
+}
+
+function fitToResult() {
+  const r = state.result;
+  if (!r) return;
+  const b = new maplibregl.LngLatBounds();
+  b.extend([state.dest.lon, state.dest.lat]);
+  if (r.loop?.route.length) for (const c of routeCoords(r.loop.route)) b.extend(c);
+  if (r.planB && haversine(r.planB.lon, r.planB.lat, state.dest.lon, state.dest.lat) < 1500) b.extend([r.planB.lon, r.planB.lat]);
+  const wide = window.innerWidth >= 820;
+  map.fitBounds(b, {
+    padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 80, bottom: Math.min($('panel').offsetHeight, window.innerHeight * 0.6) + 16, left: 24, right: 24 },
+    maxZoom: 17, duration: 800,
+  });
+}
+
+// ---------------------------------------------------------------- UI-Ereignisse
+$('maxWalk').addEventListener('input', () => { $('maxWalkOut').textContent = `${$('maxWalk').value} m`; });
+for (const el of document.querySelectorAll('#settings input, #settings select')) {
+  el.addEventListener('change', () => {
+    saveSettings();
+    if (!state.dest) return;
+    if (el.id === 'startMode' || el.id === 'maxWalk') plan(); else replan();
+  });
+}
+$('panelHandle').addEventListener('click', () => $('panel').classList.toggle('collapsed'));
+
+restoreSettings();
+$('maxWalkOut').textContent = `${$('maxWalk').value} m`;
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

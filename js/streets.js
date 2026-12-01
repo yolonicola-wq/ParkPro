@@ -1,0 +1,235 @@
+// Strassennetz aus OpenStreetMap (Overpass API) laden und als gerichteten Graphen aufbauen.
+// Knoten = Kreuzungen, Kanten = Strassenabschnitte zwischen zwei Kreuzungen (mit Einbahn-Info).
+import { bboxAround, makeProjection, pointSegDist } from './geo.js';
+
+const OVERPASS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+];
+
+// Strassen, auf denen man mit dem Auto Parkplätze suchen kann.
+const HIGHWAYS = 'primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street';
+
+async function overpass(query) {
+  let lastErr;
+  for (const url of OVERPASS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST', signal: AbortSignal.timeout(20000),
+        body: 'data=' + encodeURIComponent(query),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      });
+      if (res.ok) return await res.json();
+      lastErr = new Error(`Overpass ${res.status}`);
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('Overpass nicht erreichbar');
+}
+
+function onewayDir(tags) {
+  const o = tags.oneway;
+  if (o === 'yes' || o === 'true' || o === '1') return 1;
+  if (o === '-1' || o === 'reverse') return -1;
+  if (o === 'no') return 0;
+  if (tags.junction === 'roundabout' || tags.junction === 'circular') return 1;
+  if (tags.highway === 'motorway' || tags.highway === 'motorway_link') return 1;
+  return 0;
+}
+
+/**
+ * Lädt das Strassennetz im Umkreis und baut den Graphen.
+ * @returns {{nodes, segs, edges, out, proj}}
+ *  nodes: [{id, lon, lat, x, y}]                      Kreuzungen
+ *  segs:  [{id, a, b, coords, xy, len, name, oneway}] ungerichtete Abschnitte (a,b = Knotenindex)
+ *  edges: [{id, seg, from, to, len, reverse}]        befahrbare Richtungen
+ *  out:   Knotenindex -> [edge ids]
+ */
+export async function loadStreetGraph(lon, lat, radiusM) {
+  const bb = bboxAround(lon, lat, radiusM);
+  let elements;
+  try {
+    elements = await localStreets(bb);
+  } catch {
+    elements = null;
+  }
+  if (!elements || !elements.some(e => e.type === 'way')) {
+    // Ausserhalb des vorberechneten Gebiets: live von Overpass laden.
+    const q = `[out:json][timeout:25];
+way["highway"~"^(${HIGHWAYS})$"]["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"]["motorcar"!~"^(no|private)$"](${bb.s},${bb.w},${bb.n},${bb.e});
+out body;
+>;
+out skel qt;`;
+    elements = (await overpass(q)).elements;
+  }
+  return buildGraph(elements, lon, lat);
+}
+
+// Vorberechnetes Strassennetz der Stadt Zürich (tools/build-streets.ps1), einmal geladen und gecacht.
+let streetsPromise = null;
+function loadLocalStreets() {
+  if (!streetsPromise) {
+    streetsPromise = fetch('data/streets.json').then(r => {
+      if (!r.ok) throw new Error('streets.json fehlt');
+      return r.json();
+    });
+    streetsPromise.catch(() => { streetsPromise = null; });
+  }
+  return streetsPromise;
+}
+
+async function localStreets(bb) {
+  const d = await loadLocalStreets();
+  const N = d.nodes;
+  const inside = (i) => {
+    const lo = N[2 * i], la = N[2 * i + 1];
+    return la >= bb.s && la <= bb.n && lo >= bb.w && lo <= bb.e;
+  };
+  const elements = [];
+  const used = new Set();
+  for (const w of d.ways) {
+    const refs = w.slice(3);
+    if (!refs.some(inside)) continue;
+    const dir = w[0];
+    elements.push({
+      type: 'way', nodes: refs,
+      tags: { oneway: dir === 1 ? 'yes' : dir === -1 ? '-1' : 'no', highway: d.highways[w[1]], name: d.names[w[2]] },
+    });
+    for (const r of refs) used.add(r);
+  }
+  for (const i of used) elements.push({ type: 'node', id: i, lon: N[2 * i], lat: N[2 * i + 1] });
+  return elements;
+}
+
+export function buildGraph(elements, lon0, lat0) {
+  const proj = makeProjection(lon0, lat0);
+  const osmNodes = new Map();
+  const ways = [];
+  for (const el of elements) {
+    if (el.type === 'node') osmNodes.set(el.id, el);
+    else if (el.type === 'way') ways.push(el);
+  }
+
+  // Wie oft wird ein OSM-Knoten von Wegen benutzt? >1 oder Wegende = Kreuzung.
+  const uses = new Map();
+  for (const w of ways) {
+    w.nodes.forEach((n, i) => {
+      const endpoint = i === 0 || i === w.nodes.length - 1;
+      uses.set(n, (uses.get(n) || 0) + (endpoint ? 2 : 1));
+    });
+  }
+
+  const nodes = [];
+  const nodeIndex = new Map();
+  const nodeOf = (osmId) => {
+    let i = nodeIndex.get(osmId);
+    if (i === undefined) {
+      const n = osmNodes.get(osmId);
+      const [x, y] = proj.toXY(n.lon, n.lat);
+      i = nodes.length;
+      nodes.push({ id: i, osm: osmId, lon: n.lon, lat: n.lat, x, y });
+      nodeIndex.set(osmId, i);
+    }
+    return i;
+  };
+
+  const segs = [];
+  for (const w of ways) {
+    const dir = onewayDir(w.tags || {});
+    let start = 0;
+    for (let i = 1; i < w.nodes.length; i++) {
+      const isLast = i === w.nodes.length - 1;
+      if (!isLast && (uses.get(w.nodes[i]) || 0) < 2) continue;
+      const ids = w.nodes.slice(start, i + 1);
+      if (ids.some(id => !osmNodes.has(id))) { start = i; continue; }
+      const coords = ids.map(id => { const n = osmNodes.get(id); return [n.lon, n.lat]; });
+      const xy = coords.map(([lo, la]) => proj.toXY(lo, la));
+      let len = 0;
+      for (let k = 1; k < xy.length; k++) len += Math.hypot(xy[k][0] - xy[k - 1][0], xy[k][1] - xy[k - 1][1]);
+      segs.push({
+        id: segs.length, a: nodeOf(ids[0]), b: nodeOf(ids[ids.length - 1]),
+        coords, xy, len, oneway: dir,
+        name: w.tags?.name || '', highway: w.tags?.highway,
+      });
+      start = i;
+    }
+  }
+
+  const edges = [];
+  const out = nodes.map(() => []);
+  for (const s of segs) {
+    if (s.oneway >= 0) { const e = { id: edges.length, seg: s.id, from: s.a, to: s.b, len: s.len, reverse: false }; edges.push(e); out[s.a].push(e.id); }
+    if (s.oneway <= 0) { const e = { id: edges.length, seg: s.id, from: s.b, to: s.a, len: s.len, reverse: true }; edges.push(e); out[s.b].push(e.id); }
+  }
+  return { nodes, segs, edges, out, proj };
+}
+
+/**
+ * Ordnet jeden Parkplatz dem nächstgelegenen Strassenabschnitt zu (max. maxDist Meter).
+ * Ergänzt seg.spots = [spot,...]. Plätze ohne passende Strasse (Hinterhof, Privatstrasse) fallen weg.
+ */
+export function snapSpots(graph, spots, maxDist = 25) {
+  const CELL = 40;
+  const grid = new Map();
+  const key = (cx, cy) => cx * 100003 + cy;
+  for (const s of graph.segs) {
+    s.spots = [];
+    for (let k = 1; k < s.xy.length; k++) {
+      const [ax, ay] = s.xy[k - 1], [bx, by] = s.xy[k];
+      const x0 = Math.floor(Math.min(ax, bx) / CELL), x1 = Math.floor(Math.max(ax, bx) / CELL);
+      const y0 = Math.floor(Math.min(ay, by) / CELL), y1 = Math.floor(Math.max(ay, by) / CELL);
+      for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) {
+        const kk = key(cx, cy);
+        if (!grid.has(kk)) grid.set(kk, []);
+        grid.get(kk).push([s.id, k]);
+      }
+    }
+  }
+  let snapped = 0;
+  for (const sp of spots) {
+    const [px, py] = graph.proj.toXY(sp.lon, sp.lat);
+    const cx = Math.floor(px / CELL), cy = Math.floor(py / CELL);
+    let best = null;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const [sid, k] of grid.get(key(cx + dx, cy + dy)) || []) {
+        const s = graph.segs[sid];
+        const r = pointSegDist(px, py, s.xy[k - 1][0], s.xy[k - 1][1], s.xy[k][0], s.xy[k][1]);
+        if (r.d <= maxDist && (!best || r.d < best.d)) best = { d: r.d, sid };
+      }
+    }
+    if (best) { graph.segs[best.sid].spots.push(sp); snapped++; }
+  }
+  return snapped;
+}
+
+/**
+ * Einfahrtshöhen von Parkhäusern aus OSM (maxheight) und ordnet sie den städtischen Parkhäusern zu.
+ * Ergänzt garage.maxheight (Meter), wenn ein OSM-Parkhaus innerhalb von 120 m liegt.
+ */
+export async function attachGarageHeights(garages) {
+  const res = await fetch('data/garage-heights.json');
+  if (!res.ok) return;
+  const osm = (await res.json()).filter(o => Number.isFinite(o.h) && o.h > 1 && o.lon);
+  const proj = makeProjection(8.5417, 47.3769);
+  for (const g of garages) {
+    const [gx, gy] = proj.toXY(g.lon, g.lat);
+    let best = null, bd = 120;
+    for (const o of osm) {
+      const [ox, oy] = proj.toXY(o.lon, o.lat);
+      const d = Math.hypot(ox - gx, oy - gy);
+      if (d < bd) { bd = d; best = o; }
+    }
+    if (best) g.maxheight = best.h;
+  }
+}
+
+/** Nächster Kreuzungsknoten zu einer Koordinate, der überhaupt wegführende Kanten hat. */
+export function nearestNode(graph, lon, lat) {
+  const [px, py] = graph.proj.toXY(lon, lat);
+  let best = -1, bd = Infinity;
+  for (const n of graph.nodes) {
+    if (!graph.out[n.id].length) continue;
+    const d = Math.hypot(n.x - px, n.y - py);
+    if (d < bd) { bd = d; best = n.id; }
+  }
+  return best;
+}
