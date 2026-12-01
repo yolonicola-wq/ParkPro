@@ -63,6 +63,8 @@ export function garagePrice(info, minutes) {
   } else if (info.stundenpreis) price = Math.ceil(h) * info.stundenpreis;
   else if (steps.length && h >= 9 && info.tagespauschale) price = info.tagespauschale;
   if (info.tagespauschale && (price === null ? h >= 9 : price > info.tagespauschale)) price = info.tagespauschale;
+  // Ohne veröffentlichte Tagespauschale nicht über einen halben Tag hinaus hochrechnen
+  if (!info.tagespauschale && h > 12 && !(hit && hit[0] >= h)) price = null;
   return price;
 }
 

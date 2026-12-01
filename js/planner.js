@@ -152,6 +152,7 @@ export function rankGarages(garages, live, dest, opts) {
     const l = g.pls ? live?.get(g.pls) : null;
     const full = l ? (!l.open || l.free === 0) : false;
     const tooLow = opts.carHeight && g.maxheight && g.maxheight < opts.carHeight;
+    const tooShort = g.info?.maxDauer && opts.duration > g.info.maxDauer; // z.B. "max. 3 Stunden"
     const price = opts.priceOf ? opts.priceOf(g) : null;
     let score = walk / WALK_SPEED * WALK_WEIGHT;
     // Preis zählt mit: 1 CHF ~ 20 s. Unbekannter Preis -> typischer Zürcher Tarif (~CHF 4/h).
@@ -159,7 +160,7 @@ export function rankGarages(garages, live, dest, opts) {
     if (!l) score += 120 + 6000 / Math.max(g.plaetze || 0, 10); // Belegung unbekannt -> Risiko, bei kleinen Häusern grösser
     else score += 600 * Math.exp(-l.free / 12);  // wenige freie Plätze -> bis man dort ist, evtl. voll (13 frei: +200 s, 80 frei: +1 s)
     if (full) score += 10000;
-    if (tooLow) score += 20000;
+    if (tooLow || tooShort) score += 20000;
     list.push({ ...g, walk, live: l, full, tooLow, score, price });
   }
   list.sort((a, b) => a.score - b.score);

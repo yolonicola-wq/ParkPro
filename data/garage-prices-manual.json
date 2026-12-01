@@ -19,6 +19,56 @@
       "oeffnung": "Parkhaus täglich 24 Stunden geöffnet",
       "quelle": "https://letzipark.ch/de/anreise",
       "geprueft": "2026-12-01"
+    },
+    "Neumarkt (Migros Altstetten)": {
+      "tarife": [[0.5, 0.2], [1, 0.5], [2, 1], [3, 3]],
+      "stundenpreis": 5,
+      "normalText": "erste halbe Stunde CHF 0.20, bis 60 min CHF 0.50, bis 120 min CHF 1.–, bis 180 min CHF 3.–, jede weitere Stunde CHF 5.–",
+      "oeffnung": "Center Mo–Sa 7:30–21 Uhr, Sonntag geschlossen",
+      "besonderes": "Einfahrt Baslerstrasse 145, Einfahrtshöhe 1.97 m",
+      "hoehe": 1.97,
+      "quelle": "https://www.neumarktaltstetten.ch/anfahrt",
+      "geprueft": "2026-12-01"
+    },
+    "Klinik Hirslanden": {
+      "tarife": [[0.5, 0], [1, 4], [2, 8], [3, 12], [4, 16], [5, 20], [6, 24], [7, 28], [8, 32], [9, 36], [24, 40]],
+      "tagespauschale": 40,
+      "normalText": "kostenlos bis 30 Minuten, 1 bis 9 Stunden CHF 4.00 pro Stunde, 10 bis 24 Stunden CHF 40.00, jeder weitere Tag CHF 40.00",
+      "oeffnung": "Tiefgarage Enzenbühlstrasse 65: täglich 6–21 Uhr (Besucher Ebene -3)",
+      "quelle": "https://www.hirslanden.ch/de/klinik-hirslanden/ihr-aufenthalt/besucherinformationen.html",
+      "geprueft": "2026-12-01"
+    },
+    "Zentrum Witikon": {
+      "tarife": [[1, 0]],
+      "maxDauer": 180,
+      "normalText": "erste Stunde gratis, maximale Parkzeit 3 Stunden (Tarif danach nicht veröffentlicht)",
+      "oeffnung": "Mo–Sa 07.00–21.00",
+      "quelle": "https://zentrumwitikon.ch/",
+      "geprueft": "2026-12-01"
+    },
+    "Hardturm": {
+      "tarife": [[1, 2], [2, 4], [3, 6], [4, 8], [5, 12], [6, 16], [7, 20], [8, 24], [9, 28]],
+      "tagespauschale": 28,
+      "normalText": "Mo–Sa 06–22 Uhr: CHF 0.50 pro 15 min bis 4 h, danach CHF 1.00 pro 15 min bis 9 h; max. CHF 28.– pro 24 h",
+      "nacht": "Nachts und sonntags CHF 1.– pro Stunde",
+      "quelle": "https://www.openstreetmap.org/way/27454806",
+      "geprueft": "2026-12-01"
+    },
+    "A-Park": {
+      "tarife": [[1, 1], [2, 2]],
+      "stundenpreis": 2,
+      "tagespauschale": 46,
+      "normalText": "CHF 1.– pro Stunde bis 2 h, danach CHF 2.– pro Stunde; max. CHF 46.– pro 24 h",
+      "quelle": "https://www.openstreetmap.org/node/4853824093",
+      "geprueft": "2026-12-01"
+    },
+    "Vorderberg": {
+      "tarife": [[1, 2], [2, 4], [3, 6], [4, 8], [5, 12], [6, 16], [6.5, 18], [7, 22], [8, 30], [8.5, 34], [9, 40]],
+      "tagespauschale": 40,
+      "normalText": "Mo–Sa 06–22 Uhr: CHF 0.50 pro 15 min bis 4 h, CHF 1.00 pro 15 min bis 6.5 h, CHF 2.00 pro 15 min bis 8.5 h, CHF 3.00 pro 15 min bis 9 h; max. CHF 40.– pro 24 h",
+      "nacht": "Nachts und sonntags CHF 1.– pro Stunde",
+      "quelle": "https://www.openstreetmap.org/node/1588996977",
+      "geprueft": "2026-12-01"
     }
   }
 }
