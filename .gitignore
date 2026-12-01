@@ -1,2 +1,3 @@
 data/raw/
+tools/sat/*.png
 .claude/settings.local.json
