@@ -207,7 +207,10 @@ const dataReady = (async () => {
     await attachGarageHeights(state.garages).catch(() => {}); // Einfahrtshöhen aus OSM (optional)
     const [info, manual] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo()]);
     for (const g of state.garages) {
-      g.info = (g.pls && info[g.pls]) || manual[g.name] || null;
+      // Parkleitsystem zuerst; fehlen dort Preise, ergänzen die recherchierten Angaben (z.B. Helvetiaplatz)
+      const pls = g.pls ? info[g.pls] : null;
+      const plsHasPrice = pls && (pls.tarife?.length || pls.stundenpreis);
+      g.info = pls && plsHasPrice ? pls : (manual[g.name] ? { ...(pls || {}), ...manual[g.name] } : pls || null);
       if (g.info?.hoehe) g.maxheight = g.info.hoehe; // Angabe des Betreibers ist genauer als OSM
     }
     status(`${state.spots.length.toLocaleString('de-CH')} Parkplätze geladen`, { ms: 2000 });
@@ -581,6 +584,7 @@ function renderResult() {
     const cls = { ok: 'free-ok', low: 'free-low', full: 'free-full' }[s.state] || '';
     return `<div class="plan${primary ? ' primary' : ''}">
       <header><span class="badge">${badge}</span><h3><span class="pbadge" aria-hidden="true">P</span><span>${esc(g.name)}</span></h3></header>
+      ${g.info?.kunden ? `<p class="meta free-low">Kundenparkplatz – nur beim Einkauf</p>` : ''}
       <p class="meta"><span class="${cls}">${esc(s.text)}</span> · ${g.plaetze} Plätze · ${fmtDist(g.walk)} zu Fuss (≈ ${fmtMin(g.walk / 1.3)})</p>
       <p class="meta">${g.price != null ? `<b class="price">${g.price === 0 ? 'gratis' : `≈ CHF ${fmtChf(g.price)}`}</b> für ${esc(durationLabel(opts.duration))} · ` : 'Preis unbekannt · '}${g.maxheight ? `Einfahrt max. ${g.maxheight} m` : 'Höhe unbekannt'}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
       <p class="meta">${esc(g.adresse)}${g.info?.oeffnung && !/durchgehend|24 ?h|24 Stunden/i.test(g.info.oeffnung) ? ` · <span class="free-low">${esc(g.info.oeffnung)}</span>` : ''}</p>

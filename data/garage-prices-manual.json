@@ -69,6 +69,94 @@
       "nacht": "Nachts und sonntags CHF 1.– pro Stunde",
       "quelle": "https://www.openstreetmap.org/node/1588996977",
       "geprueft": "2026-12-01"
+    },
+    "Neumarkt (Zentrum Oerlikon)": {
+      "tarife": [[0.5, 1.5], [1, 3], [2, 6], [3, 9], [4, 12], [5, 15], [6, 18], [7, 21], [8, 24], [9, 27], [10, 30], [11, 33], [24, 36]],
+      "tagespauschale": 36,
+      "normalText": "30 min CHF 1.50, 1 h 3.–, 2 h 6.–, 3 h 9.–, … 11 h 33.–, 12 bis 24 h 36.–; verlorenes Ticket CHF 100.–",
+      "oeffnung": "7 / 24 Std.",
+      "besonderes": "450 Plätze auf zwei Geschossen, gemeinsam mit dem Swissôtel; Einfahrt Schulstrasse 44; E-Ladestationen",
+      "hoehe": 1.9,
+      "quelle": "https://neumarkt-oerlikon.ch/centerinfos/",
+      "geprueft": "2026-12-01"
+    },
+    "Helvetiaplatz": {
+      "tarife": [[1, 4]],
+      "stundenpreis": 4,
+      "tagespauschale": 40,
+      "normalText": "1 h CHF 4.–, danach CHF 1.– pro 15 min; Tagespauschale CHF 40.–; verlorenes Ticket CHF 50.–",
+      "sonntag": "Sonn- und Feiertage CHF 2.– pro Stunde",
+      "quelle": "https://www.openstreetmap.org/way/1169311485",
+      "geprueft": "2026-12-01"
+    },
+    "Limmat West": {
+      "tarife": [[1, 0.5]],
+      "stundenpreis": 2,
+      "maxDauer": 660,
+      "normalText": "Mo–Fr 08–19 Uhr gebührenpflichtig: erste Stunde CHF 0.50, danach CHF 2.– pro Stunde, max. 11 h; ausserhalb dieser Zeiten gratis",
+      "quelle": "https://www.openstreetmap.org/way/1393239392",
+      "geprueft": "2026-12-01"
+    },
+    "Zentrum Affoltern": {
+      "tarife": [[24, 0]],
+      "normalText": "gebührenfrei (laut OpenStreetMap)",
+      "quelle": "https://www.openstreetmap.org/node/3782913102",
+      "geprueft": "2026-12-01"
+    },
+    "Krone": {
+      "tarife": [[24, 0]],
+      "normalText": "gebührenfrei (laut OpenStreetMap)",
+      "quelle": "https://www.openstreetmap.org/way/395455235",
+      "geprueft": "2026-12-01"
+    },
+    "Migros City": {
+      "kunden": true,
+      "normalText": "Kundenparkhaus der Migros City, Tarif nicht veröffentlicht",
+      "oeffnung": "Mo–Fr ab 16.40 Uhr für Kunden geöffnet, Samstag zu den Geschäftszeiten",
+      "quelle": "https://www.migros-city.ch/anfahrt",
+      "geprueft": "2026-12-01"
+    },
+    "Coop Neumünster": {
+      "kunden": true,
+      "normalText": "Kundenparkplätze (laut OpenStreetMap), gebührenpflichtig",
+      "quelle": "https://www.openstreetmap.org/node/4872461936",
+      "geprueft": "2026-12-01"
+    },
+    "Aldi Seebach": {
+      "kunden": true,
+      "normalText": "Kundenparkplätze (laut OpenStreetMap), gebührenpflichtig",
+      "quelle": "https://www.openstreetmap.org/node/1964891295",
+      "geprueft": "2026-12-01"
+    },
+    "Greenpark": {
+      "kunden": true,
+      "normalText": "Kundenparkplätze (laut OpenStreetMap), gebührenpflichtig",
+      "quelle": "https://www.openstreetmap.org/node/4991347064",
+      "geprueft": "2026-12-01"
+    },
+    "Lidl Förrlibuckstrasse": {
+      "kunden": true,
+      "normalText": "Kundenparkplätze (laut OpenStreetMap), gebührenpflichtig",
+      "quelle": "https://www.openstreetmap.org/node/13299308549",
+      "geprueft": "2026-12-01"
+    },
+    "Coop Witikon": {
+      "kunden": true,
+      "normalText": "Kundenparkplätze (laut OpenStreetMap)",
+      "quelle": "https://www.openstreetmap.org/node/3910302559",
+      "geprueft": "2026-12-01"
+    },
+    "Solida Park": {
+      "kunden": true,
+      "normalText": "Kundenparkplätze (laut OpenStreetMap)",
+      "quelle": "https://www.openstreetmap.org/node/4810656286",
+      "geprueft": "2026-12-01"
+    },
+    "Tic Tric Trac": {
+      "kunden": true,
+      "normalText": "Kundenparkplätze (laut OpenStreetMap)",
+      "quelle": "https://www.openstreetmap.org/node/4480386968",
+      "geprueft": "2026-12-01"
     }
   }
 }
