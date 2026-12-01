@@ -5,7 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>ParkPro Zürich</title>
   <meta name="description" content="Findet die beste Suchrunde für einen Parkplatz in Zürich.">
-  <meta name="theme-color" content="#2563eb">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#18181b" media="(prefers-color-scheme: dark)">
+  <!-- iOS: als App vom Home-Bildschirm, Inhalt unter der Statusleiste (Safe Areas sind berücksichtigt) -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ParkPro">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
@@ -15,36 +22,39 @@
   <div id="map" aria-label="Karte"></div>
 
   <header class="searchbar">
-    <form id="searchForm" autocomplete="off">
+    <form id="searchForm" autocomplete="off" role="search">
       <span class="logo" aria-hidden="true">P</span>
-      <input id="destInput" type="search" placeholder="Wohin willst du? z.B. Langstrasse 100" aria-label="Ziel">
-      <button type="submit" aria-label="Suchen">Los</button>
+      <input id="destInput" type="search" enterkeyhint="search" placeholder="Wohin? z.B. Langstrasse 100" aria-label="Ziel">
+      <button type="submit">Los</button>
     </form>
     <ul id="suggestions" class="suggestions" hidden></ul>
   </header>
 
-  <aside id="panel" class="panel">
-    <button id="panelHandle" class="handle" aria-label="Panel ein-/ausklappen"></button>
+  <aside id="panel" class="panel" aria-label="Planung">
+    <button id="panelHandle" class="handle" aria-label="Panel-Grösse ändern"></button>
 
-    <section id="results" class="results">
-      <p class="hint">Gib ein Ziel ein oder tippe auf die Karte. ParkPro plant dir eine Suchrunde, auf der du möglichst viele passende Parkplätze nahe am Ziel abfährst – ohne doppelte Wege.</p>
-    </section>
+    <div class="sheet-body">
+      <section id="results" class="results" aria-live="polite">
+        <p class="hint">Gib ein Ziel ein oder tippe auf die Karte. ParkPro plant dir eine Suchrunde, auf der du möglichst viele passende Parkplätze nahe am Ziel abfährst – ohne doppelte Wege.</p>
+      </section>
 
-    <details id="settings" class="settings" open>
-      <summary>Einstellungen</summary>
+      <details id="settings" class="settings" open>
+        <summary>Einstellungen</summary>
 
-      <div class="field">
-        <span class="label">Wo darf ich parkieren?</span>
-        <div class="chips" id="catChips">
-          <label class="chip"><input type="checkbox" value="0" checked><i style="--c:#2563eb"></i>Blaue Zone</label>
-          <label class="chip"><input type="checkbox" value="1" checked><i style="--c:#16a34a"></i>Weiss gratis</label>
-          <label class="chip"><input type="checkbox" value="2" checked><i style="--c:#ea580c"></i>Weiss mit Gebühr</label>
+        <div class="field">
+          <span class="label" id="catLabel">Wo darf ich parkieren?</span>
+          <div class="chips" id="catChips" role="group" aria-labelledby="catLabel">
+            <label class="chip"><input type="checkbox" value="0" checked><i style="--c:#2563eb"></i>Blaue Zone</label>
+            <label class="chip"><input type="checkbox" value="1" checked><i style="--c:#16a34a"></i>Weiss gratis</label>
+            <label class="chip"><input type="checkbox" value="2" checked><i style="--c:#ea580c"></i>Weiss mit Gebühr</label>
+          </div>
         </div>
-        <label class="toggle"><input type="checkbox" id="preferFree"> Gratis bevorzugen (Blaue Zone, Weiss gratis)</label>
-        <label class="toggle"><input type="checkbox" id="allowGarage" checked> Parkhaus als Plan B / C</label>
-      </div>
 
-      <div class="row">
+        <div class="group">
+          <label class="toggle"><span>Gratis bevorzugen<small>Blaue Zone und weiss gratis zuerst</small></span><input type="checkbox" class="switch" role="switch" id="preferFree"></label>
+          <label class="toggle"><span>Parkhaus als Plan B / C</span><input type="checkbox" class="switch" role="switch" id="allowGarage" checked></label>
+        </div>
+
         <label class="field">
           <span class="label">Parkdauer</span>
           <select id="duration">
@@ -55,61 +65,62 @@
             <option value="1440">ganzer Tag</option>
           </select>
         </label>
-        <label class="field">
-          <span class="label">Parkdruck</span>
-          <select id="pressure">
-            <option value="auto" selected>Auto (Tageszeit)</option>
-            <option value="tief">tief</option>
-            <option value="mittel">mittel</option>
-            <option value="hoch">hoch</option>
-          </select>
-        </label>
-      </div>
 
-      <label class="field">
-        <span class="label">Max. Fussweg zum Ziel: <output id="maxWalkOut">300 m</output></span>
-        <input id="maxWalk" type="range" min="100" max="900" step="50" value="300">
-      </label>
-
-      <div class="row">
         <label class="field">
-          <span class="label">Autohöhe (m, optional)</span>
-          <input id="carHeight" type="number" min="1.2" max="3.5" step="0.05" placeholder="z.B. 1.95">
+          <span class="label">Max. Fussweg zum Ziel: <output id="maxWalkOut">300 m</output></span>
+          <input id="maxWalk" type="range" min="100" max="900" step="50" value="300">
         </label>
-        <label class="field">
-          <span class="label">Startpunkt</span>
-          <select id="startMode">
-            <option value="dest" selected>Beim Ziel</option>
-            <option value="gps">Mein Standort</option>
-          </select>
-        </label>
-      </div>
-    </details>
 
-    <p class="credits">Daten: <a href="https://data.stadt-zuerich.ch" target="_blank" rel="noopener">Stadt Zürich OGD</a>, <a href="https://www.pls-zh.ch" target="_blank" rel="noopener">PLS Zürich</a> (live), © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p>
+        <details class="more">
+          <summary>Erweitert</summary>
+          <label class="field">
+            <span class="label">Parkdruck</span>
+            <select id="pressure">
+              <option value="auto" selected>Automatisch (Tageszeit)</option>
+              <option value="tief">tief</option>
+              <option value="mittel">mittel</option>
+              <option value="hoch">hoch</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Autohöhe in m (für Parkhäuser)</span>
+            <input id="carHeight" type="number" inputmode="decimal" min="1.2" max="3.5" step="0.05" placeholder="z.B. 1.95">
+          </label>
+          <label class="field">
+            <span class="label">Suchrunde beginnt</span>
+            <select id="startMode">
+              <option value="dest" selected>beim Ziel</option>
+              <option value="gps">bei meinem Standort</option>
+            </select>
+          </label>
+        </details>
+      </details>
+
+      <p class="credits">Daten: <a href="https://www.stadt-zuerich.ch/geodaten/" target="_blank" rel="noopener">Stadt Zürich (DAV)</a>, <a href="https://www.pls-zh.ch" target="_blank" rel="noopener">PLS Zürich</a> (live), © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p>
+    </div>
   </aside>
 
   <div id="status" class="status" role="status" hidden></div>
 
   <div id="nav" class="nav" hidden>
     <div class="nav-top">
-      <div id="navArrow" class="nav-arrow" aria-hidden="true">↑</div>
-      <div class="nav-instr">
+      <div id="navArrow" class="nav-arrow" aria-hidden="true"></div>
+      <div class="nav-instr" aria-live="polite" aria-atomic="true">
         <div id="navDist" class="nav-dist"></div>
         <div id="navText" class="nav-text"></div>
       </div>
-      <button id="navSim" class="nav-icon nav-sim" aria-label="Testfahrt schneller" hidden>⏩1×</button>
-      <button id="navMute" class="nav-icon" aria-label="Ton an/aus">🔊</button>
+      <button id="navSim" class="nav-icon nav-sim" aria-label="Testfahrt schneller" hidden></button>
+      <button id="navMute" class="nav-icon" aria-label="Sprachansagen aus"></button>
     </div>
     <div class="nav-bottom">
       <div id="navInfo" class="nav-info"></div>
       <div class="nav-actions">
-        <button id="navParked" class="btn primary big">Parkiert ✓</button>
-        <button id="navPlanB" class="btn big">🅿️ Plan B</button>
-        <button id="navStop" class="btn big" aria-label="Navigation beenden">✕</button>
+        <button id="navParked" class="btn primary big"></button>
+        <button id="navPlanB" class="btn big"></button>
+        <button id="navStop" class="btn big" aria-label="Navigation beenden"></button>
       </div>
     </div>
-    <div id="navSheet" class="nav-sheet" hidden></div>
+    <div id="navSheet" class="nav-sheet" role="dialog" aria-modal="false" hidden></div>
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>

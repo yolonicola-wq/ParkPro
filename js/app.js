@@ -3,6 +3,7 @@ import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
 import { startNavigation } from './nav.js';
+import { icon } from './icons.js';
 
 const ZURICH = { lon: 8.5417, lat: 47.3769 };
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
@@ -70,9 +71,30 @@ function status(msg, { error = false, ms = 0 } = {}) {
 }
 
 // ---------------------------------------------------------------- Karte
+// Dunkle Karte im Dark Mode und nachts (wie Apple Maps), sonst hell.
+const STYLE_DARK = 'https://tiles.openfreemap.org/styles/dark';
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const isNight = () => { const h = new Date().getHours(); return h >= 19 || h < 7; };
+const wantedStyle = () => (darkQuery.matches || isNight() ? STYLE_DARK : STYLE);
+let currentStyle = wantedStyle();
+
 const map = new maplibregl.Map({
-  container: 'map', style: STYLE, center: [ZURICH.lon, ZURICH.lat], zoom: 13, attributionControl: { compact: true },
+  container: 'map', style: currentStyle, center: [ZURICH.lon, ZURICH.lat], zoom: 13, attributionControl: { compact: true },
 });
+function applyMapStyle() {
+  const want = wantedStyle();
+  if (want !== currentStyle) { currentStyle = want; map.setStyle(want); }
+}
+darkQuery.addEventListener?.('change', applyMapStyle);
+setInterval(applyMapStyle, 5 * 60 * 1000);
+
+// Daten der eigenen Kartenebenen merken, damit sie einen Stilwechsel überleben.
+const mapData = {};
+function setData(name, data) {
+  mapData[name] = data;
+  map.getSource(name)?.setData(data);
+}
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: true }), 'top-right');
 
@@ -93,13 +115,13 @@ const empty = { type: 'FeatureCollection', features: [] };
 let markMapReady;
 const mapReady = new Promise(r => { markMapReady = r; });
 
-map.on('load', () => {
-  map.addImage('pp-arrow', arrowImage(), { pixelRatio: 2 });
-  map.addSource('walk', { type: 'geojson', data: empty });
-  map.addSource('spots', { type: 'geojson', data: empty });
-  map.addSource('route', { type: 'geojson', data: empty, lineMetrics: true });
-  map.addSource('routeSpots', { type: 'geojson', data: empty });
-  map.addSource('garages', { type: 'geojson', data: empty });
+// Eigene Ebenen – bei jedem Laden eines Kartenstils neu anlegen (auch nach Wechsel hell/dunkel).
+map.on('style.load', () => {
+  if (!map.hasImage('pp-arrow')) map.addImage('pp-arrow', arrowImage(), { pixelRatio: 2 });
+  for (const name of ['walk', 'spots', 'routeSpots', 'garages', 'nav-approach']) {
+    if (!map.getSource(name)) map.addSource(name, { type: 'geojson', data: mapData[name] || empty });
+  }
+  if (!map.getSource('route')) map.addSource('route', { type: 'geojson', data: mapData.route || empty, lineMetrics: true });
 
   map.addLayer({ id: 'walk-fill', type: 'fill', source: 'walk', paint: { 'fill-color': '#2563eb', 'fill-opacity': 0.05 } });
   map.addLayer({ id: 'walk-line', type: 'line', source: 'walk', paint: { 'line-color': '#2563eb', 'line-opacity': 0.5, 'line-dasharray': [2, 2], 'line-width': 1.5 } });
@@ -112,6 +134,9 @@ map.on('load', () => {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 1.5, 18, 5],
     },
   });
+
+  map.addLayer({ id: 'nav-approach-casing', type: 'line', source: 'nav-approach', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 11 } });
+  map.addLayer({ id: 'nav-approach', type: 'line', source: 'nav-approach', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#64748b', 'line-width': 6 } });
 
   map.addLayer({
     id: 'route-casing', type: 'line', source: 'route',
@@ -158,30 +183,20 @@ map.on('load', () => {
     },
     paint: { 'text-color': '#ffffff' },
   });
-
-  map.on('click', 'garages', (e) => {
-    const p = e.features[0].properties;
-    new maplibregl.Popup({ offset: 12 }).setLngLat(e.lngLat)
-      .setHTML(`<b>${esc(p.name)}</b><br>${esc(p.info)}`).addTo(map);
-    e.preventDefault();
-  });
-  map.on('mouseenter', 'garages', () => { map.getCanvas().style.cursor = 'pointer'; });
-  map.on('mouseleave', 'garages', () => { map.getCanvas().style.cursor = ''; });
-
   markMapReady();
+});
 
-  map.on('click', (e) => {
-    if (e.defaultPrevented || nav) return;
-    setDestination({ lon: e.lngLat.lng, lat: e.lngLat.lat, label: 'Punkt auf der Karte' });
-  });
-
-  dataReady.then(() => {
-    map.getSource('spots').setData({
-      type: 'FeatureCollection',
-      features: state.spots.map(s => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat } })),
-    });
-    renderGarages();
-  });
+map.on('click', 'garages', (e) => {
+  const p = e.features[0].properties;
+  new maplibregl.Popup({ offset: 12 }).setLngLat(e.lngLat)
+    .setHTML(`<b>${esc(p.name)}</b><br>${esc(p.info)}`).addTo(map);
+  e.preventDefault();
+});
+map.on('mouseenter', 'garages', () => { map.getCanvas().style.cursor = 'pointer'; });
+map.on('mouseleave', 'garages', () => { map.getCanvas().style.cursor = ''; });
+map.on('click', (e) => {
+  if (e.defaultPrevented || nav) return;
+  setDestination({ lon: e.lngLat.lng, lat: e.lngLat.lat, label: 'Punkt auf der Karte' });
 });
 
 // ---------------------------------------------------------------- Daten laden
@@ -201,6 +216,14 @@ const dataReady = (async () => {
     throw e;
   }
 })();
+
+Promise.all([dataReady, mapReady]).then(() => {
+  setData('spots', {
+    type: 'FeatureCollection',
+    features: state.spots.map(s => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat } })),
+  });
+  renderGarages();
+});
 
 async function refreshLive() {
   try {
@@ -263,7 +286,7 @@ async function setDestination(dest) {
   state.dest = dest;
   if (window.innerWidth < 820) $('settings').open = false; // auf dem Handy Platz für die Ergebnisse
   destMarker.setLngLat([dest.lon, dest.lat]).addTo(map);
-  $('panel').classList.remove('collapsed');
+  if (sheet.idx === 0) setSheet(1);
   await plan();
 }
 
@@ -393,9 +416,8 @@ function garageState(g) {
 }
 
 function renderGarages() {
-  if (!map.getSource('garages')) return;
   const planIds = new Set([state.result?.planB?.name, state.result?.planC?.name].filter(Boolean));
-  map.getSource('garages').setData({
+  setData('garages', {
     type: 'FeatureCollection',
     features: state.garages.map(g => {
       const s = garageState(g);
@@ -416,9 +438,9 @@ function renderResult() {
   const { loop, opts } = r;
   const dest = state.dest;
 
-  map.getSource('walk').setData(circlePolygon(dest.lon, dest.lat, opts.maxWalk));
+  setData('walk', circlePolygon(dest.lon, dest.lat, opts.maxWalk));
   if (loop && loop.route.length) {
-    map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: routeCoords(loop.route) }, properties: {} });
+    setData('route', { type: 'Feature', geometry: { type: 'LineString', coordinates: routeCoords(loop.route) }, properties: {} });
     const seen = new Set();
     const feats = [];
     for (const eid of loop.route) {
@@ -427,18 +449,18 @@ function renderResult() {
       seen.add(seg.id);
       for (const s of seg.val.spots) feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat } });
     }
-    map.getSource('routeSpots').setData({ type: 'FeatureCollection', features: feats });
+    setData('routeSpots', { type: 'FeatureCollection', features: feats });
     const st = state.graph.nodes[loop.start];
     startMarker.setLngLat([st.lon, st.lat]).addTo(map);
   } else {
-    map.getSource('route').setData(empty);
-    map.getSource('routeSpots').setData(empty);
+    setData('route', empty);
+    setData('routeSpots', empty);
     startMarker.remove();
   }
   renderGarages();
 
   const pressureTxt = opts.pressureAuto ? `${opts.pressure} (automatisch nach Tageszeit)` : opts.pressure;
-  let html = `<div class="dest-title">📍 ${esc(dest.label || 'Ziel')}</div>`;
+  let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span></h2>`;
 
   // Plan A
   if (!opts.cats.length) {
@@ -456,13 +478,13 @@ function renderResult() {
         <div class="stat"><b>${chance} %</b><span>Chance</span></div>
       </div>
       <p class="meta">≈ ${fmtMin(loop.driveTime)} Fahrt · erwartet ≈ ${fmtMin(loop.expectedTotal)} bis du am Ziel bist${loop.reused ? ` · ${loop.reused}× doppelt (unvermeidbar)` : ' · keine doppelten Wege'}</p>
-      <p class="meta">🚶 Fussweg vom weitesten Platz der Runde: ${fmtDist(loop.maxWalk)} (≈ ${fmtMin(loop.maxWalk / 1.3)})</p>
+      <p class="meta">${icon('walk', 16)} Fussweg vom weitesten Platz der Runde: ${fmtDist(loop.maxWalk)} (≈ ${fmtMin(loop.maxWalk / 1.3)})</p>
       ${loop.garageFaster && r.planB ? `<p class="meta free-low">Tipp: Bei diesem Parkdruck ist das Parkhaus ${esc(r.planB.name)} vermutlich schneller (≈ ${fmtMin(loop.garageDirect)}).</p>` : ''}
       <div class="legend">${CATEGORIES.filter(c => opts.cats.includes(c.id)).map(c => `<span><i style="--c:${c.color}"></i>${c.label}</span>`).join('')}</div>
       <div class="actions">
-        <button class="btn primary" data-act="nav">▶ Navigation starten</button>
-        <button class="btn" data-act="sim">Testfahrt</button>
-        <a class="btn" href="${esc(googleMapsUrl(loop.route))}" target="_blank" rel="noopener">Google Maps</a>
+        <button class="btn primary" data-act="nav">${icon('navigate', 18)} Navigation starten</button>
+        <button class="btn" data-act="sim">${icon('play', 16)} Testfahrt</button>
+        <a class="btn" href="${esc(googleMapsUrl(loop.route))}" target="_blank" rel="noopener">${icon('map', 18)} Google Maps</a>
       </div>
     </div>`;
   }
@@ -472,7 +494,7 @@ function renderResult() {
     const s = garageState(g);
     const cls = { ok: 'free-ok', low: 'free-low', full: 'free-full' }[s.state] || '';
     return `<div class="plan${primary ? ' primary' : ''}">
-      <header><span class="badge">${badge}</span><h3>🅿️ ${esc(g.name)}</h3></header>
+      <header><span class="badge">${badge}</span><h3><span class="pbadge" aria-hidden="true">P</span><span>${esc(g.name)}</span></h3></header>
       <p class="meta"><span class="${cls}">${esc(s.text)}</span> · ${g.plaetze} Plätze · ${fmtDist(g.walk)} zu Fuss (≈ ${fmtMin(g.walk / 1.3)})</p>
       <p class="meta">${g.price != null ? `<b class="price">≈ CHF ${fmtChf(g.price)}</b> für ${esc(durationLabel(opts.duration))} · ` : 'Preis unbekannt · '}${g.maxheight ? `Einfahrt max. ${g.maxheight} m` : 'Höhe unbekannt'}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
       <p class="meta">${esc(g.adresse)}${g.info?.oeffnung && !/durchgehend|24h/i.test(g.info.oeffnung) ? ` · <span class="free-low">${esc(g.info.oeffnung)}</span>` : ''}</p>
@@ -485,8 +507,8 @@ function renderResult() {
         ${g.info.betreiber ? `<p><b>Betreiberin:</b> ${esc(g.info.betreiber)}</p>` : ''}
       </details>` : ''}
       <div class="actions">
-        <a class="btn" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">Navigation</a>
-        <a class="btn" href="${esc(garageReviewsUrl(g))}" target="_blank" rel="noopener">★ Bewertungen &amp; Fotos</a>
+        <a class="btn" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">${icon('navigate', 16)} Navigation</a>
+        <a class="btn" href="${esc(garageReviewsUrl(g))}" target="_blank" rel="noopener">${icon('star', 16)} Bewertungen &amp; Fotos</a>
         ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">PLS</a>` : ''}
       </div>
     </div>`;
@@ -512,7 +534,7 @@ function fitToResult() {
   const wide = window.innerWidth >= 820;
   map.fitBounds(b, {
     padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 80, bottom: Math.min($('panel').offsetHeight, window.innerHeight * 0.6) + 16, left: 24, right: 24 },
-    maxZoom: 17, duration: 800,
+    maxZoom: 17, duration: reduceMotion.matches ? 0 : 800,
   });
 }
 
@@ -525,7 +547,7 @@ function startNav(simulate) {
   try { speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch { /* keine Sprachausgabe */ }
   nav?.stop();
   nav = startNavigation({
-    map, dest: state.dest, loop: r.loop, graph: state.graph, planB: r.planB, simulate,
+    map, setData, dest: state.dest, loop: r.loop, graph: state.graph, planB: r.planB, simulate,
     simSpeed: +new URLSearchParams(location.search).get('simspeed') || 1, // nur zum Testen: ?simspeed=8
     // Testfahrt: Anfahrt aus ca. 1 km Entfernung simulieren (vom HB, oder vom Stauffacher wenn das Ziel beim HB ist)
     simOrigin: haversine(state.dest.lon, state.dest.lat, 8.5402, 47.3779) > 700 ? { lon: 8.5402, lat: 47.3779 } : { lon: 8.5290, lat: 47.3730 },
@@ -582,7 +604,51 @@ for (const el of document.querySelectorAll('#settings input, #settings select'))
     if (el.id === 'startMode' || el.id === 'maxWalk') plan(); else replan();
   });
 }
-$('panelHandle').addEventListener('click', () => $('panel').classList.toggle('collapsed'));
+// ---------------------------------------------------------------- Bottom Sheet (Handy)
+// Drei Rasthöhen wie ein iOS-Sheet: klein / mittel / gross. Ziehen am Griff oder Tippen zum Wechseln.
+const sheet = { idx: 1, startY: 0, startH: 0, moved: false };
+const safeProbe = Object.assign(document.createElement('div'), { style: 'position:fixed;top:0;height:0;padding-top:env(safe-area-inset-top);visibility:hidden;pointer-events:none' });
+document.body.append(safeProbe);
+const detents = () => {
+  const vh = window.innerHeight;
+  const top = (parseFloat(getComputedStyle(safeProbe).paddingTop) || 0) + 76; // Platz für die Suchleiste
+  return [Math.min(170, vh * 0.3), Math.round(vh * 0.5), vh - top];
+};
+function setSheet(idx) {
+  sheet.idx = Math.max(0, Math.min(2, idx));
+  $('panel').style.setProperty('--sheet-h', `${detents()[sheet.idx]}px`);
+  $('panelHandle').setAttribute('aria-label', ['Panel vergrössern', 'Panel vergrössern', 'Panel verkleinern'][sheet.idx]);
+}
+const handle = $('panelHandle');
+handle.addEventListener('pointerdown', (e) => {
+  sheet.startY = e.clientY; sheet.startH = $('panel').getBoundingClientRect().height; sheet.moved = false;
+  handle.setPointerCapture(e.pointerId);
+  $('panel').classList.add('dragging');
+});
+handle.addEventListener('pointermove', (e) => {
+  if (!handle.hasPointerCapture(e.pointerId)) return;
+  const dy = sheet.startY - e.clientY;
+  if (Math.abs(dy) > 4) sheet.moved = true;
+  const [lo, , hi] = detents();
+  $('panel').style.setProperty('--sheet-h', `${Math.max(lo * 0.8, Math.min(hi, sheet.startH + dy))}px`);
+});
+handle.addEventListener('pointerup', (e) => {
+  $('panel').classList.remove('dragging');
+  if (!sheet.moved) { setSheet(sheet.idx === 2 ? 0 : sheet.idx + 1); return; } // Tippen: nächste Höhe
+  const h = $('panel').getBoundingClientRect().height;
+  const ds = detents();
+  let best = 0; ds.forEach((d, i) => { if (Math.abs(d - h) < Math.abs(ds[best] - h)) best = i; });
+  // Schwung nach oben/unten bevorzugt die nächste Stufe in dieser Richtung
+  const dy = sheet.startY - e.clientY;
+  if (Math.abs(dy) > 40 && best === sheet.idx) best += dy > 0 ? 1 : -1;
+  setSheet(best);
+});
+handle.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowUp') { setSheet(sheet.idx + 1); e.preventDefault(); }
+  if (e.key === 'ArrowDown') { setSheet(sheet.idx - 1); e.preventDefault(); }
+});
+window.addEventListener('resize', () => setSheet(sheet.idx));
+setSheet(1);
 
 restoreSettings();
 $('maxWalkOut').textContent = `${$('maxWalk').value} m`;

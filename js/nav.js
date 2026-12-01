@@ -1,6 +1,10 @@
 // Navigation in ParkPro: Anfahrt (OSRM) + Suchrunde (eigener Graph), GPS-Verfolgung,
 // Abbiegehinweise mit Sprachausgabe, "Parkiert"-Knopf, Plan B und erweiterte Runde.
 import { haversine, makeProjection, pointSegDist } from './geo.js';
+import { icon as svg } from './icons.js';
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const AUTO_EXTEND_S = 10;    // s: so lange wartet die App am Rundenende, dann startet die erweiterte Runde von selbst
 
 const OSRM = [
   'https://routing.openstreetmap.de/routed-car/route/v1/driving',
@@ -13,22 +17,22 @@ const ANNOUNCE_NOW = 35;     // m: "Jetzt rechts …"
 
 // ------------------------------------------------------------------ Texte
 const MOD = {
-  left: ['links', '←'], right: ['rechts', '→'], 'slight left': ['leicht links', '↖'], 'slight right': ['leicht rechts', '↗'],
-  'sharp left': ['scharf links', '↙'], 'sharp right': ['scharf rechts', '↘'], straight: ['geradeaus', '↑'], uturn: ['wenden', '↩'],
+  left: ['links', 'left'], right: ['rechts', 'right'], 'slight left': ['leicht links', 'slight-left'], 'slight right': ['leicht rechts', 'slight-right'],
+  'sharp left': ['scharf links', 'sharp-left'], 'sharp right': ['scharf rechts', 'sharp-right'], straight: ['geradeaus', 'straight'], uturn: ['wenden', 'uturn'],
 };
 
 function osrmManeuver(step) {
   const m = step.maneuver;
   const name = step.name || step.ref || '';
-  const [dir, icon] = MOD[m.modifier] || ['geradeaus', '↑'];
+  const [dir, icon] = MOD[m.modifier] || ['geradeaus', 'straight'];
   const into = name ? ` in ${name}` : '';
   switch (m.type) {
-    case 'depart': return { text: `Losfahren${name ? ` auf ${name}` : ''}`, icon: '↑', silent: true };
+    case 'depart': return { text: `Losfahren${name ? ` auf ${name}` : ''}`, icon: 'straight', silent: true };
     case 'arrive': return null;
     case 'roundabout': case 'rotary': case 'roundabout turn':
-      return { text: `Im Kreisel ${m.exit || 1}. Ausfahrt${name ? ` – ${name}` : ''}`, icon: '⟳' };
+      return { text: `Im Kreisel ${m.exit || 1}. Ausfahrt${name ? ` – ${name}` : ''}`, icon: 'roundabout' };
     case 'new name': case 'continue':
-      if (!m.modifier || m.modifier === 'straight') return name ? { text: `Weiter auf ${name}`, icon: '↑', silent: true } : null;
+      if (!m.modifier || m.modifier === 'straight') return name ? { text: `Weiter auf ${name}`, icon: 'straight', silent: true } : null;
       return { text: `${cap(dir)} halten${into}`, icon };
     case 'fork': return { text: `An der Gabelung ${dir}${into}`, icon };
     case 'end of road': return { text: `Am Strassenende ${dir}${into}`, icon };
@@ -95,7 +99,7 @@ export function loopPart(graph, route) {
       if (!last || last[0] !== p[0] || last[1] !== p[1]) coords.push(p);
     }
   }
-  const maneuvers = [{ idx: 0, text: 'Suchrunde beginnt – Augen offen für freie Plätze', icon: '👀' }];
+  const maneuvers = [{ idx: 0, text: 'Suchrunde beginnt – Augen offen für freie Plätze', icon: 'search' }];
   for (let i = 1; i < route.length; i++) {
     const a = coordsOf(route[i - 1]), b = coordsOf(route[i]);
     const ePrev = edges[route[i - 1]], eCur = edges[route[i]];
@@ -105,18 +109,20 @@ export function loopPart(graph, route) {
     const name = segs[eCur.seg].name, prevName = segs[ePrev.seg].name;
     const into = name ? ` in ${name}` : '';
     let m = null;
-    if (eCur.seg === ePrev.seg || Math.abs(d) > 155) m = { text: 'Wenden', icon: '↩' };
+    if (eCur.seg === ePrev.seg || Math.abs(d) > 155) m = { text: 'Wenden', icon: 'uturn' };
     else if (Math.abs(d) >= 35) {
       const side = d > 0 ? 'rechts' : 'links';
-      const kind = Math.abs(d) < 60 ? `Leicht ${side}` : Math.abs(d) > 125 ? `Scharf ${side}` : cap(side);
-      const icon = d > 0 ? (Math.abs(d) < 60 ? '↗' : '→') : (Math.abs(d) < 60 ? '↖' : '←');
+      const dirKey = d > 0 ? 'right' : 'left';
+      const sharp = Math.abs(d) > 125, slight = Math.abs(d) < 60;
+      const kind = slight ? `Leicht ${side}` : sharp ? `Scharf ${side}` : cap(side);
+      const icon = slight ? `slight-${dirKey}` : sharp ? `sharp-${dirKey}` : dirKey;
       m = { text: `${kind} abbiegen${into}`, icon };
     } else if (out[ePrev.to].length > 1 && name && name !== prevName) {
-      m = { text: `Geradeaus weiter${into}`, icon: '↑' };
+      m = { text: `Geradeaus weiter${into}`, icon: 'straight' };
     }
     if (m) maneuvers.push({ idx: startIdx[i], ...m });
   }
-  maneuvers.push({ idx: coords.length - 1, text: 'Ende der Suchrunde', icon: '🏁', end: true });
+  maneuvers.push({ idx: coords.length - 1, text: 'Ende der Suchrunde', icon: 'flag', end: true });
   return { coords, maneuvers };
 }
 
@@ -164,33 +170,39 @@ export function startNavigation(ctx) {
   document.body.classList.add('navigating');
   el.root.hidden = false;
   el.sheet.hidden = true;
-  $('navMute').textContent = s.muted ? '🔇' : '🔊';
+  el.arrow.dataset.icon = '';
+  const renderMute = () => {
+    $('navMute').innerHTML = svg(s.muted ? 'volume-x' : 'volume', 22);
+    $('navMute').setAttribute('aria-label', s.muted ? 'Sprachansagen an' : 'Sprachansagen aus');
+  };
+  renderMute();
+  $('navParked').innerHTML = `${svg('check', 22)} Parkiert`;
+  $('navPlanB').innerHTML = `<span class="pbadge" aria-hidden="true">P</span> Plan B`;
+  $('navStop').innerHTML = svg('x', 24);
   // Testfahrt: Tempo auf dem Handy umschaltbar (1× / 4× / 8×)
   s.simSpeed = ctx.simSpeed || 1;
   $('navSim').hidden = !ctx.simulate;
-  $('navSim').textContent = `⏩${s.simSpeed}×`;
+  const renderSim = () => {
+    $('navSim').innerHTML = `${svg('fast-forward', 18)}${s.simSpeed}×`;
+    $('navSim').setAttribute('aria-label', `Testfahrt-Tempo ${s.simSpeed}-fach, tippen zum Ändern`);
+  };
+  renderSim();
   $('navSim').onclick = () => {
     s.simSpeed = s.simSpeed === 1 ? 4 : s.simSpeed === 4 ? 8 : 1;
-    $('navSim').textContent = `⏩${s.simSpeed}×`;
+    renderSim();
   };
 
   const puckEl = document.createElement('div');
   puckEl.className = 'puck';
   const puck = new maplibregl.Marker({ element: puckEl, rotationAlignment: 'map', pitchAlignment: 'map' });
 
-  // ---------- Kartenebenen
-  if (!map.getSource('nav-approach')) {
-    map.addSource('nav-approach', { type: 'geojson', data: emptyFc() });
-    map.addLayer({ id: 'nav-approach-casing', type: 'line', source: 'nav-approach', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 11 } }, 'route-casing');
-    map.addLayer({ id: 'nav-approach', type: 'line', source: 'nav-approach', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#64748b', 'line-width': 6 } }, 'route-casing');
-  }
-
+  // ---------- Kartenebenen (Quellen legt app.js an; ctx.setData überlebt einen Wechsel hell/dunkel)
   function showPath() {
     const approach = s.path.ranges.filter(r => r.kind !== 'loop');
     const feats = approach.map(r => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: slice(r.from, r.to) }, properties: {} }));
-    map.getSource('nav-approach').setData({ type: 'FeatureCollection', features: feats });
+    ctx.setData('nav-approach', { type: 'FeatureCollection', features: feats });
     const lr = s.path.ranges.find(r => r.kind === 'loop');
-    map.getSource('route').setData(lr ? { type: 'Feature', geometry: { type: 'LineString', coordinates: slice(lr.from, lr.to) }, properties: {} } : emptyFc());
+    ctx.setData('route', lr ? { type: 'Feature', geometry: { type: 'LineString', coordinates: slice(lr.from, lr.to) }, properties: {} } : emptyFc());
   }
   function slice(from, to) {
     const { coords, cum } = s.path;
@@ -251,7 +263,8 @@ export function startNavigation(ctx) {
     if (headingHint != null && !Number.isNaN(headingHint)) s.heading = headingHint;
     else if (prev && haversine(prev.lon, prev.lat, pos.lon, pos.lat) > 3) s.heading = bearing([prev.lon, prev.lat], [pos.lon, pos.lat]);
     puck.setLngLat([pos.lon, pos.lat]).setRotation(s.heading).addTo(map);
-    map.easeTo({ center: [pos.lon, pos.lat], bearing: s.heading, zoom: 17, pitch: 50, duration: 900, padding: { top: 120, bottom: 260, left: 0, right: 0 } });
+    const cam = { center: [pos.lon, pos.lat], bearing: s.heading, zoom: 17, pitch: 50, padding: { top: 120, bottom: 260, left: 0, right: 0 } };
+    if (reduceMotion.matches) map.jumpTo(cam); else map.easeTo({ ...cam, duration: 900 });
     update();
   }
 
@@ -268,9 +281,9 @@ export function startNavigation(ctx) {
     const remaining = s.path.total - s.along;
     if (!next || remaining < 15) { arrived(); return; }
     const d = next.at - s.along;
-    el.arrow.textContent = next.icon;
+    if (el.arrow.dataset.icon !== next.icon) { el.arrow.innerHTML = svg(next.icon, 48); el.arrow.dataset.icon = next.icon; }
     el.dist.textContent = fmtNav(d);
-    el.text.textContent = next.text;
+    if (el.text.textContent !== next.text) el.text.textContent = next.text; // nur bei Änderung -> VoiceOver liest neue Anweisung vor
     const kind = s.path.ranges.find(r => s.along >= r.from - 1 && s.along <= r.to + 1)?.kind || s.mode;
     el.info.textContent = kind === 'approach' ? `Anfahrt · noch ${fmtNav(s.path.ranges[0].to - s.along)} bis zur Suchrunde`
       : kind === 'garage' ? `Zum Parkhaus ${ctx.planB?.name || ''} · noch ${fmtNav(remaining)}`
@@ -320,22 +333,41 @@ export function startNavigation(ctx) {
     if (!el.sheet.hidden) return;
     if (s.mode === 'garage') {
       speak(`Du bist beim Parkhaus ${ctx.planB?.name || ''}`);
-      showSheet(`🅿️ Parkhaus ${esc(ctx.planB?.name || '')} erreicht`, `<button class="btn primary big" data-act="parked">Parkiert ✓</button><button class="btn" data-act="stop">Beenden</button>`);
+      showSheet(`<span class="pbadge" aria-hidden="true">P</span> Parkhaus ${esc(ctx.planB?.name || '')} erreicht`, `<button class="btn primary big" data-act="parked">${svg('check', 22)} Parkiert</button><button class="btn" data-act="stop">Beenden</button>`);
       return;
     }
-    speak('Suchrunde beendet. Kein Platz gefunden? Wähle erweiterte Runde oder Parkhaus.');
-    showSheet('Runde fertig – kein Platz gefunden?', `
-      <button class="btn primary big" data-act="extend">🔄 Erweiterte Runde</button>
-      ${ctx.planB ? `<button class="btn big" data-act="planB">🅿️ Plan B: ${esc(ctx.planB.name)}${ctx.planB.live?.free != null ? ` (${ctx.planB.live.free} frei)` : ''}</button>` : ''}
-      <button class="btn" data-act="parked">Doch parkiert ✓</button>`);
+    // Während der Fahrt möglichst nichts antippen müssen: die erweiterte Runde startet nach kurzer Zeit von selbst.
+    speak(`Suchrunde beendet. In ${AUTO_EXTEND_S} Sekunden startet die erweiterte Runde.`);
+    showSheet(`${svg('flag', 22)} Runde fertig – kein Platz gefunden?`, `
+      <button class="btn primary big" data-act="extend">${svg('refresh', 22)} Erweiterte Runde <span class="countdown" id="navCountdown">${AUTO_EXTEND_S}</span></button>
+      ${ctx.planB ? `<button class="btn big" data-act="planB"><span class="pbadge" aria-hidden="true">P</span> Plan B: ${esc(ctx.planB.name)}${ctx.planB.live?.free != null ? ` (${ctx.planB.live.free} frei)` : ''}</button>` : ''}
+      <button class="btn" data-act="parked">${svg('check', 20)} Doch parkiert</button>`);
+    let left = AUTO_EXTEND_S;
+    s.countdown = setInterval(() => {
+      left--;
+      const c = document.getElementById('navCountdown');
+      if (c) c.textContent = left;
+      if (left <= 0) { clearCountdown(); extend(); }
+    }, 1000);
   }
+  function clearCountdown() { clearInterval(s.countdown); s.countdown = null; }
 
   function showSheet(title, buttons) {
+    clearCountdown();
     el.sheet.innerHTML = `<h3>${title}</h3><div class="nav-sheet-actions">${buttons}</div>`;
     el.sheet.hidden = false;
+    el.sheet.querySelector('button, a')?.focus({ preventScroll: true });
+  }
+
+  // Beenden nur mit Bestätigung (der Knopf liegt neben "Plan B" – Fehlgriff beim Fahren vermeiden)
+  function confirmStop() {
+    showSheet('Navigation beenden?', `
+      <button class="btn big" data-act="stop" style="color:var(--bad)">${svg('x', 22)} Beenden</button>
+      <button class="btn primary big" data-act="resume">Weiterfahren</button>`);
   }
 
   async function extend() {
+    clearCountdown();
     el.sheet.hidden = true;
     s.extraWalk += 150;
     status('Berechne erweiterte Runde …');
@@ -353,6 +385,7 @@ export function startNavigation(ctx) {
   }
 
   async function goPlanB() {
+    clearCountdown();
     el.sheet.hidden = true;
     if (!ctx.planB) return;
     status('Berechne Weg zum Parkhaus …');
@@ -373,14 +406,15 @@ export function startNavigation(ctx) {
     const walk = Math.round(haversine(pos.lon, pos.lat, dest.lon, dest.lat) * 1.25);
     const spot = s.mode === 'garage' ? null : ctx.spotAt?.(pos);
     let hint = '';
-    if (spot?.cat === 0) hint = `<p class="nav-hint">🔵 Blaue Zone: Parkscheibe einstellen! Max. ${spot.dauer || 60} min.</p>`;
-    else if (spot?.cat === 2) hint = '<p class="nav-hint">🟠 Gebührenpflichtig: an der Parkuhr oder per App bezahlen.</p>';
-    else if (spot?.cat === 1) hint = `<p class="nav-hint">🟢 Weiss gratis${spot.dauer ? ` – max. ${fmtDur(spot.dauer)}` : ''}.</p>`;
+    const dot = (c) => `<span class="dot" style="--c:${c}" aria-hidden="true"></span>`;
+    if (spot?.cat === 0) hint = `<p class="nav-hint">${dot('#2563eb')}Blaue Zone: Parkscheibe einstellen! Max. ${spot.dauer || 60} min.</p>`;
+    else if (spot?.cat === 2) hint = `<p class="nav-hint">${dot('#ea580c')}Gebührenpflichtig: an der Parkuhr oder per App bezahlen.</p>`;
+    else if (spot?.cat === 1) hint = `<p class="nav-hint">${dot('#16a34a')}Weiss gratis${spot.dauer ? ` – max. ${fmtDur(spot.dauer)}` : ''}.</p>`;
     try { localStorage.setItem('parkpro.parked', JSON.stringify({ ...pos, time: Date.now(), dest })); } catch { /* egal */ }
     speak('Gut parkiert!');
-    showSheet('🎉 Parkiert!', `
+    showSheet(`${svg('check-circle', 24)} Parkiert`, `
       <p>Zu Fuss zum Ziel: ca. ${walk} m (≈ ${Math.max(1, Math.round(walk / 1.3 / 60))} min)</p>${hint}
-      <a class="btn primary big" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&origin=${pos.lat},${pos.lon}&destination=${dest.lat},${dest.lon}&travelmode=walking">🚶 Fussweg anzeigen</a>
+      <a class="btn primary big" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&origin=${pos.lat},${pos.lon}&destination=${dest.lat},${dest.lon}&travelmode=walking">${svg('walk', 22)} Fussweg anzeigen</a>
       <button class="btn" data-act="stop">Fertig</button>`);
     stopTracking();
   }
@@ -391,13 +425,14 @@ export function startNavigation(ctx) {
     else if (act === 'planB') goPlanB();
     else if (act === 'parked') parked();
     else if (act === 'stop') stop();
+    else if (act === 'resume') { el.sheet.hidden = true; update(); }
   };
   $('navParked').onclick = parked;
   $('navPlanB').onclick = () => { if (ctx.planB) goPlanB(); else status('Kein Parkhaus verfügbar', 3000); };
-  $('navStop').onclick = stop;
+  $('navStop').onclick = confirmStop;
   $('navMute').onclick = () => {
     s.muted = !s.muted;
-    $('navMute').textContent = s.muted ? '🔇' : '🔊';
+    renderMute();
     try { localStorage.setItem('parkpro.muted', s.muted ? '1' : '0'); } catch { /* egal */ }
     if (s.muted) speechSynthesis?.cancel();
   };
@@ -461,10 +496,12 @@ export function startNavigation(ctx) {
     document.removeEventListener('visibilitychange', onVisible);
     speechSynthesis?.cancel();
     puck.remove();
-    map.getSource('nav-approach')?.setData(emptyFc());
+    clearCountdown();
+    ctx.setData('nav-approach', emptyFc());
     el.root.hidden = true;
+    el.sheet.hidden = true;
     document.body.classList.remove('navigating');
-    map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+    map.easeTo({ pitch: 0, bearing: 0, duration: reduceMotion.matches ? 0 : 600 });
     ctx.onExit?.();
   }
 
