@@ -86,17 +86,20 @@ async function localStreets(bb) {
   };
   const elements = [];
   const used = new Set();
-  for (const w of d.ways) {
+  d.ways.forEach((w, wayIdx) => {
     const refs = w.slice(3);
-    if (!refs.some(inside)) continue;
+    if (!refs.some(inside)) return;
     const dir = w[0];
     elements.push({
-      type: 'way', nodes: refs,
+      type: 'way', id: wayIdx, nodes: refs,
       tags: { oneway: dir === 1 ? 'yes' : dir === -1 ? '-1' : 'no', highway: d.highways[w[1]], name: d.names[w[2]] },
     });
     for (const r of refs) used.add(r);
-  }
+  });
   for (const i of used) elements.push({ type: 'node', id: i, lon: N[2 * i], lat: N[2 * i + 1] });
+  for (const [only, from, via, to] of d.restrictions || []) {
+    if (used.has(via)) elements.push({ type: 'restriction', only: only === 1, from, via, to });
+  }
   return elements;
 }
 
@@ -104,9 +107,11 @@ export function buildGraph(elements, lon0, lat0) {
   const proj = makeProjection(lon0, lat0);
   const osmNodes = new Map();
   const ways = [];
+  const restrictions = [];
   for (const el of elements) {
     if (el.type === 'node') osmNodes.set(el.id, el);
     else if (el.type === 'way') ways.push(el);
+    else if (el.type === 'restriction') restrictions.push(el);
   }
 
   // Wie oft wird ein OSM-Knoten von Wegen benutzt? >1 oder Wegende = Kreuzung.
@@ -147,7 +152,7 @@ export function buildGraph(elements, lon0, lat0) {
       for (let k = 1; k < xy.length; k++) len += Math.hypot(xy[k][0] - xy[k - 1][0], xy[k][1] - xy[k - 1][1]);
       segs.push({
         id: segs.length, a: nodeOf(ids[0]), b: nodeOf(ids[ids.length - 1]),
-        coords, xy, len, oneway: dir,
+        coords, xy, len, oneway: dir, way: w.id,
         name: w.tags?.name || '', highway: w.tags?.highway,
       });
       start = i;
@@ -160,7 +165,29 @@ export function buildGraph(elements, lon0, lat0) {
     if (s.oneway >= 0) { const e = { id: edges.length, seg: s.id, from: s.a, to: s.b, len: s.len, reverse: false }; edges.push(e); out[s.a].push(e.id); }
     if (s.oneway <= 0) { const e = { id: edges.length, seg: s.id, from: s.b, to: s.a, len: s.len, reverse: true }; edges.push(e); out[s.b].push(e.id); }
   }
-  return { nodes, segs, edges, out, proj };
+  // Abbiegeverbote pro Kreuzung: Knotenindex -> [{only, from, to}] (from/to = Weg-IDs)
+  const turnRules = new Map();
+  for (const r of restrictions) {
+    const v = nodeIndex.get(r.via);
+    if (v === undefined) continue;
+    if (!turnRules.has(v)) turnRules.set(v, []);
+    turnRules.get(v).push(r);
+  }
+  /** Darf man von Kante e1 (endet an der Kreuzung) in Kante e2 abbiegen? */
+  const turnAllowed = (e1, e2) => {
+    if (e1 < 0) return true;
+    const rules = turnRules.get(edges[e1].to);
+    if (!rules) return true;
+    const from = segs[edges[e1].seg].way, to = segs[edges[e2].seg].way;
+    let onlyTo = null;
+    for (const r of rules) {
+      if (r.from !== from) continue;
+      if (r.only) onlyTo = r.to;
+      else if (r.to === to) return false;
+    }
+    return onlyTo === null || onlyTo === to;
+  };
+  return { nodes, segs, edges, out, proj, turnAllowed, turnRuleCount: restrictions.length };
 }
 
 /**

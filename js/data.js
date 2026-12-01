@@ -27,6 +27,32 @@ export async function loadGarages() {
   return res.json();
 }
 
+/** Tarife & Infos der PLS-Parkhäuser (tools/build-garage-info.ps1), Map pls-id -> info. */
+export async function loadGarageInfo() {
+  const res = await fetch('data/garage-info.json');
+  if (!res.ok) return {};
+  return res.json();
+}
+
+/**
+ * Geschätzter Preis in CHF für eine Parkdauer (Minuten) nach Normal-Tarif, oder null wenn unbekannt.
+ */
+export function garagePrice(info, minutes) {
+  if (!info) return null;
+  const h = minutes / 60;
+  const steps = [...(info.tarife || [])].sort((a, b) => a[0] - b[0]);
+  let price = null;
+  const hit = steps.find(([sh]) => sh >= h - 1e-6);
+  if (hit) price = hit[1];
+  else if (steps.length && info.stundenpreis) {
+    const [lh, lp] = steps[steps.length - 1];
+    price = lp + Math.ceil(h - lh) * info.stundenpreis;
+  } else if (info.stundenpreis) price = Math.ceil(h) * info.stundenpreis;
+  else if (steps.length && h >= 9 && info.tagespauschale) price = info.tagespauschale;
+  if (info.tagespauschale && (price === null ? h >= 9 : price > info.tagespauschale)) price = info.tagespauschale;
+  return price;
+}
+
 /**
  * Live-Belegung aus dem Parkleitsystem Zürich (RSS, CC-0, CORS erlaubt).
  * Liefert Map pid -> { open: bool, free: number, updated: Date }.

@@ -90,12 +90,15 @@ export function rankGarages(garages, live, dest, opts) {
     const l = g.pls ? live?.get(g.pls) : null;
     const full = l ? (!l.open || l.free === 0) : false;
     const tooLow = opts.carHeight && g.maxheight && g.maxheight < opts.carHeight;
+    const price = opts.priceOf ? opts.priceOf(g) : null;
     let score = walk / WALK_SPEED;
-    if (!l) score += 120;                       // Belegung unbekannt -> Risiko
+    // Preis zählt mit: 1 CHF ~ 20 s. Unbekannter Preis -> typischer Zürcher Tarif (~CHF 4/h).
+    score += (price ?? 4 * Math.max(1, opts.duration / 60)) * 20;
+    if (!l) score += 120 + 6000 / Math.max(g.plaetze || 0, 10); // Belegung unbekannt -> Risiko, bei kleinen Häusern grösser
     else if (l.free < 10) score += 300;         // fast voll
     if (full) score += 10000;
     if (tooLow) score += 20000;
-    list.push({ ...g, walk, live: l, full, tooLow, score });
+    list.push({ ...g, walk, live: l, full, tooLow, score, price });
   }
   list.sort((a, b) => a.score - b.score);
   return list;
@@ -114,7 +117,8 @@ export function planSearchLoop(graph, startNode, opts, garage) {
 
   const pathHas = (path, segId) => { for (let p = path; p; p = p.parent) if (edges[p.eid].seg === segId) return true; return false; };
 
-  const init = { node: startNode, prevSeg: -1, t: 0, cost: 0, pnf: 1, path: null, steps: 0 };
+  const turnOk = graph.turnAllowed || (() => true);
+  const init = { node: startNode, prevSeg: -1, prevEdge: -1, t: 0, cost: 0, pnf: 1, path: null, steps: 0 };
   init.J = fb[startNode];
   let best = init;
   let bestRoute = null; // beste nicht-leere Runde (der Nutzer will zuerst auf der Strasse suchen)
@@ -124,7 +128,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
     const next = new Map();
     for (const st of beam) {
       if (st.pnf < 0.01 || st.t > MAX_DRIVE) continue;
-      const outs = out[st.node];
+      const outs = out[st.node].filter(eid => turnOk(st.prevEdge, eid)); // Abbiegeverbote
       let cand = outs.filter(eid => edges[eid].seg !== st.prevSeg);
       if (!cand.length) cand = outs; // Sackgasse: hier darf man wenden
       for (const eid of cand) {
@@ -141,7 +145,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
           pnf *= 1 - seg.val.pFind;
         }
         const t = st.t + dt;
-        const ns = { node: e.to, prevSeg: e.seg, t, cost, pnf, path: { eid, parent: st.path }, steps: st.steps + 1 };
+        const ns = { node: e.to, prevSeg: e.seg, prevEdge: eid, t, cost, pnf, path: { eid, parent: st.path }, steps: st.steps + 1 };
         ns.J = cost + pnf * (t + fb[e.to]);
         const old = next.get(eid);
         if (!old || ns.J < old.J) next.set(eid, ns);

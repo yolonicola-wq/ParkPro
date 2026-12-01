@@ -138,6 +138,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   color: var(--fg); text-decoration: none; border-radius: 10px; padding: 7px 12px; font: inherit; font-size: 14px; cursor: pointer;
 }
 .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.price { color: var(--fg); }
+.tarif { font-size: 13px; color: var(--muted); margin: 6px 0; }
+.tarif summary { cursor: pointer; color: var(--accent); }
+.tarif p { margin: 4px 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted); margin: 6px 0 10px; }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); margin-right: 4px; vertical-align: middle; }
 .note { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }

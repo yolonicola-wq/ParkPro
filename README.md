@@ -21,7 +21,8 @@ Online geht es ohne Server, z.B. mit GitHub Pages: einfach alle Dateien ins Repo
 `js/planner.js` – das Herzstück.
 
 1. **Strassennetz** (OpenStreetMap) als gerichteter Graph: Kreuzungen = Knoten, Abschnitte = Kanten,
-   Einbahnstrassen nur in erlaubter Richtung. Wenden nur in Sackgassen.
+   Einbahnstrassen nur in erlaubter Richtung, **Abbiegeverbote** (~700 in Zürich, `no_*` und `only_*`)
+   werden bei jedem Abbiegen geprüft. Wenden nur in Sackgassen.
 2. **Parkplätze** (Stadt Zürich, ~46 000 einzeln) werden dem nächsten Strassenabschnitt zugeordnet.
    Gefiltert nach Zone, Parkdauer und max. Fussweg zum Ziel.
 3. **Wahrscheinlichkeit:** Jeder Platz ist mit p frei (je nach Parkdruck). Ein Abschnitt mit n Plätzen
@@ -39,14 +40,16 @@ Online geht es ohne Server, z.B. mit GitHub Pages: einfach alle Dateien ins Repo
 | `data/garages.json` | Stadt Zürich OGD – Parkhäuser | `tools\build-data.ps1 -Download` |
 | `data/streets.json` | © OpenStreetMap (ODbL) via Overpass | `tools\build-streets.ps1 -Download` |
 | `data/garage-heights.json` | OSM `maxheight` | `tools\build-streets.ps1 -Download` |
+| `data/garage-info.json` | Tarife, Öffnungszeiten, Höhe der 34 PLS-Parkhäuser von pls-zh.ch | `tools\build-garage-info.ps1` |
 | live | [PLS Zürich RSS](https://www.pls-zh.ch/plsFeed/rss) (CC-0) | automatisch alle 2 min |
 
 Karte: [OpenFreeMap](https://openfreemap.org) (kein API-Key nötig). Adresssuche: Nominatim.
 
 ## Ideen / nächste Schritte
 
-- Abbiegeverbote aus OSM berücksichtigen
+- Abbiegeverbote mit Zeitbedingung und über Wegstücke (via = way)
+- Preise für die ~100 Parkhäuser ohne PLS-Anschluss
 - Anfahrt vom eigenen Standort bis zum Startpunkt der Runde
 - Live-Navigation in der App (Position folgen, nächste Abbiegung)
-- Parkhaus-Bewertungen und Preise (Google Places o.ä., braucht API-Key)
+- Parkhaus-Bewertungen direkt in der App (Google Places API; heute: Link auf Google Maps mit Bewertungen & Fotos)
 - Belegung der Strassenparkplätze: Sensoren, Crowdsourcing ("hier ist frei geworden"), Satellitenbilder

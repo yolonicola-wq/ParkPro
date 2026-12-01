@@ -31,10 +31,12 @@ function Invoke-Overpass([string]$query, [string]$outFile) {
 $streetsRaw = Join-Path $raw 'osm-streets.json'
 if ($Download -or -not (Test-Path $streetsRaw)) { Invoke-Overpass @"
 [out:json][timeout:240];
-way["highway"~"^($hw)$"]["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"]["motorcar"!~"^(no|private)$"]($bbox);
-out body;
->;
+way["highway"~"^($hw)$"]["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"]["motorcar"!~"^(no|private)$"]($bbox)->.w;
+.w out body;
+.w >;
 out skel qt;
+rel(bw.w)["type"="restriction"];
+out body;
 "@ $streetsRaw }
 
 $heightsRaw = Join-Path $raw 'osm-parking-heights.json'
@@ -64,6 +66,7 @@ $hwList = $hw.Split('|'); $hwIdx = @{}; for ($i = 0; $i -lt $hwList.Length; $i++
 
 $ways = New-Object Text.StringBuilder
 $first = $true; $wayCount = 0
+$wayIdx = @{}   # OSM-Weg-ID -> Index in "ways"
 foreach ($el in $osm['elements']) {
   if ($el['type'] -ne 'way') { continue }
   $t = $el['tags']
@@ -81,8 +84,37 @@ foreach ($el in $osm['elements']) {
   if (@($refs).Count -lt 2) { continue }
   if (-not $first) { [void]$ways.Append(',') }; $first = $false
   [void]$ways.Append('[').Append($dir).Append(',').Append($hwIdx[[string]$t['highway']]).Append(',').Append($nameIdx[$name]).Append(',').Append((@($refs) -join ',')).Append(']')
+  $wayIdx[[long]$el['id']] = $wayCount
   $wayCount++
 }
+
+# Abbiegeverbote: [typ, vonWeg, viaKnoten, nachWeg]  typ 0 = verboten (no_*), 1 = nur erlaubt (only_*)
+# Nur Verbote ueber einen Knoten (via = node); via = way ist selten und wird ignoriert.
+$restr = New-Object Text.StringBuilder
+$restrCount = 0; $restrSkipped = 0
+foreach ($el in $osm['elements']) {
+  if ($el['type'] -ne 'relation') { continue }
+  $t = $el['tags']
+  $r = [string]$t['restriction:motorcar']; if (-not $r) { $r = [string]$t['restriction'] }
+  if (-not $r) { $restrSkipped++; continue }
+  if ([string]$t['except'] -match 'motorcar') { $restrSkipped++; continue }
+  if ($t['day_on'] -or $t['hour_on'] -or ([string]$t.Keys -match 'conditional')) { $restrSkipped++; continue }
+  $from = $null; $to = $null; $via = $null; $viaIsNode = $false
+  foreach ($m in $el['members']) {
+    switch ([string]$m['role']) {
+      'from' { if ($m['type'] -eq 'way') { $from = [long]$m['ref'] } }
+      'to'   { if ($m['type'] -eq 'way') { $to = [long]$m['ref'] } }
+      'via'  { $via = [long]$m['ref']; $viaIsNode = ($m['type'] -eq 'node') }
+    }
+  }
+  if ($null -eq $from -or $null -eq $to -or $null -eq $via) { $restrSkipped++; continue }
+  if (-not $viaIsNode -or -not $wayIdx.ContainsKey($from) -or -not $wayIdx.ContainsKey($to) -or -not $index.ContainsKey($via)) { $restrSkipped++; continue }
+  if ($r -like 'no_*') { $typ = 0 } elseif ($r -like 'only_*') { $typ = 1 } else { $restrSkipped++; continue }
+  if ($restrCount) { [void]$restr.Append(',') }
+  [void]$restr.Append('[').Append($typ).Append(',').Append($wayIdx[$from]).Append(',').Append($index[$via]).Append(',').Append($wayIdx[$to]).Append(']')
+  $restrCount++
+}
+Write-Host "Abbiegeverbote: $restrCount uebernommen, $restrSkipped uebersprungen (zeitabhaengig, via Weg, ausserhalb)"
 
 $nodes = New-Object Text.StringBuilder
 for ($i = 0; $i -lt $nodeList.Count; $i++) {
@@ -92,7 +124,7 @@ for ($i = 0; $i -lt $nodeList.Count; $i++) {
 }
 $namesJson = $ser.Serialize($names.ToArray())
 $hwJson = $ser.Serialize($hwList)
-$json = '{"source":"OpenStreetMap contributors, ODbL","highways":' + $hwJson + ',"names":' + $namesJson + ',"nodes":[' + $nodes.ToString() + '],"ways":[' + $ways.ToString() + ']}'
+$json = '{"source":"OpenStreetMap contributors, ODbL","highways":' + $hwJson + ',"names":' + $namesJson + ',"nodes":[' + $nodes.ToString() + '],"ways":[' + $ways.ToString() + '],"restrictions":[' + $restr.ToString() + ']}'
 [IO.File]::WriteAllText((Join-Path $root 'data\streets.json'), $json, (New-Object Text.UTF8Encoding $false))
 Write-Host "streets.json: $wayCount Wege, $($nodeList.Count) Knoten, $([math]::Round($json.Length/1MB,1)) MB"
 

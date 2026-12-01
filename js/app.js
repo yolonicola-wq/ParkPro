@@ -1,4 +1,4 @@
-import { CATEGORIES, loadParking, loadGarages, loadLiveOccupancy, spotsWithin } from './data.js';
+import { CATEGORIES, loadParking, loadGarages, loadGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin } from './data.js';
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
@@ -33,6 +33,7 @@ function readOpts() {
     carHeight: Number.isFinite(h) ? h : null,
     startMode: $('startMode').value,
     garagePenalty: GARAGE_PENALTY,
+    priceOf: (g) => garagePrice(g.info, +$('duration').value),
   };
 }
 
@@ -85,6 +86,9 @@ function arrowImage() {
 }
 
 const empty = { type: 'FeatureCollection', features: [] };
+
+let markMapReady;
+const mapReady = new Promise(r => { markMapReady = r; });
 
 map.on('load', () => {
   map.addImage('pp-arrow', arrowImage(), { pixelRatio: 2 });
@@ -161,6 +165,8 @@ map.on('load', () => {
   map.on('mouseenter', 'garages', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'garages', () => { map.getCanvas().style.cursor = ''; });
 
+  markMapReady();
+
   map.on('click', (e) => {
     if (e.defaultPrevented) return;
     setDestination({ lon: e.lngLat.lng, lat: e.lngLat.lat, label: 'Punkt auf der Karte' });
@@ -181,6 +187,11 @@ const dataReady = (async () => {
     status('Lade Parkplatzdaten …');
     [state.spots, state.garages] = await Promise.all([loadParking(), loadGarages()]);
     await attachGarageHeights(state.garages).catch(() => {}); // Einfahrtshöhen aus OSM (optional)
+    const info = await loadGarageInfo().catch(() => ({}));
+    for (const g of state.garages) {
+      g.info = g.pls ? info[g.pls] : null;
+      if (g.info?.hoehe) g.maxheight = g.info.hoehe; // Angabe des Betreibers ist genauer als OSM
+    }
     status(`${state.spots.length.toLocaleString('de-CH')} Parkplätze geladen`, { ms: 2000 });
   } catch (e) {
     status(e.message, { error: true });
@@ -269,7 +280,7 @@ async function plan() {
   const opts = readOpts();
   const dest = state.dest;
   try {
-    await dataReady;
+    await Promise.all([dataReady, mapReady]);
     const radius = opts.maxWalk + GRAPH_MARGIN;
     const key = `${dest.lon.toFixed(5)},${dest.lat.toFixed(5)}`;
     if (!state.graph || state.graphKey !== key || state.graph.radius < radius) {
@@ -297,7 +308,7 @@ async function plan() {
 }
 
 function replan() {
-  if (!state.graph || !state.dest) return;
+  if (!state.graph || !state.dest || !map.getSource('walk')) return;
   const opts = readOpts();
   const t0 = performance.now();
   const n = evaluateSegments(state.graph, state.dest, opts);
@@ -356,6 +367,18 @@ function googleMapsUrl(route) {
 
 function garageNavUrl(g) {
   return 'https://www.google.com/maps/dir/?' + new URLSearchParams({ api: '1', destination: `${g.lat},${g.lon}`, travelmode: 'driving' });
+}
+
+/** Google-Maps-Suche nach dem Parkhaus: zeigt Bewertungen und Fotos (ohne API-Key). */
+function garageReviewsUrl(g) {
+  return 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query: `Parkhaus ${g.name}, ${g.adresse}, Zürich` });
+}
+
+const fmtChf = (x) => Number.isInteger(x) ? String(x) : x.toFixed(2);
+function durationLabel(min) {
+  if (min >= 1440) return 'den ganzen Tag';
+  if (min < 60) return `${min} min`;
+  return `${min / 60} h`;
 }
 
 function garageState(g) {
@@ -445,10 +468,20 @@ function renderResult() {
     return `<div class="plan${primary ? ' primary' : ''}">
       <header><span class="badge">${badge}</span><h3>🅿️ ${esc(g.name)}</h3></header>
       <p class="meta"><span class="${cls}">${esc(s.text)}</span> · ${g.plaetze} Plätze · ${fmtDist(g.walk)} zu Fuss (≈ ${fmtMin(g.walk / 1.3)})</p>
-      <p class="meta">${esc(g.adresse)}${g.maxheight ? ` · Einfahrt max. ${g.maxheight} m` : ''}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
+      <p class="meta">${g.price != null ? `<b class="price">≈ CHF ${fmtChf(g.price)}</b> für ${esc(durationLabel(opts.duration))} · ` : 'Preis unbekannt · '}${g.maxheight ? `Einfahrt max. ${g.maxheight} m` : 'Höhe unbekannt'}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
+      <p class="meta">${esc(g.adresse)}${g.info?.oeffnung && !/durchgehend|24h/i.test(g.info.oeffnung) ? ` · <span class="free-low">${esc(g.info.oeffnung)}</span>` : ''}</p>
+      ${g.info ? `<details class="tarif"><summary>Tarife &amp; Infos</summary>
+        ${g.info.normalText ? `<p><b>Normal:</b> ${esc(g.info.normalText)}</p>` : ''}
+        ${g.info.nacht ? `<p><b>Nacht:</b> ${esc(g.info.nacht)}</p>` : ''}
+        ${g.info.sonntag ? `<p><b>Sonn-/Feiertage:</b> ${esc(g.info.sonntag)}</p>` : ''}
+        ${g.info.oeffnung ? `<p><b>Offen:</b> ${esc(g.info.oeffnung)}</p>` : ''}
+        ${g.info.besonderes ? `<p><b>Besonderes:</b> ${esc(g.info.besonderes)}</p>` : ''}
+        ${g.info.betreiber ? `<p><b>Betreiberin:</b> ${esc(g.info.betreiber)}</p>` : ''}
+      </details>` : ''}
       <div class="actions">
         <a class="btn" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">Navigation</a>
-        ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">Details</a>` : ''}
+        <a class="btn" href="${esc(garageReviewsUrl(g))}" target="_blank" rel="noopener">★ Bewertungen &amp; Fotos</a>
+        ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">PLS</a>` : ''}
       </div>
     </div>`;
   };
