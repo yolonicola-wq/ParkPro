@@ -14,7 +14,7 @@
 // Gesucht ist die Route mit dem kleinsten J. Wir suchen sie mit Beam Search
 // über den gerichteten Strassengraphen (Einbahnstrassen respektiert, kein Wenden ausser in Sackgassen).
 
-import { haversine } from './geo.js';
+import { haversine, pointSegDist } from './geo.js';
 
 export const PRESSURE = {
   // Wahrscheinlichkeit, dass ein einzelner Platz beim Vorbeifahren frei ist (grobe Annahme).
@@ -22,6 +22,10 @@ export const PRESSURE = {
   mittel: { 0: 0.04, 1: 0.05, 2: 0.08, 3: 0.2, 4: 0.2 },
   hoch:   { 0: 0.015, 1: 0.02, 2: 0.035, 3: 0.1, 4: 0.1 },
 };
+
+// Wahrscheinlichkeit, dass gerade das ganze Quartier voll ist (Event, Abend, Regen ...).
+// Dann findet man auf keiner Runde etwas – das begrenzt die "Chance" realistisch nach oben.
+export const AREA_FULL = { tief: 0.03, mittel: 0.12, hoch: 0.3 };
 
 export function autoPressure(date = new Date()) {
   const h = date.getHours();
@@ -36,10 +40,12 @@ const SEARCH_SPEED = 4.5;    // m/s (~16 km/h beim langsamen Suchen)
 const DRIVE_SPEED = 7;       // m/s für die Fahrt zum Parkhaus
 const TURN_DELAY = 4;        // s pro Kreuzung
 const WALK_SPEED = 1.3;      // m/s
-const DETOUR = 1.25;         // Luftlinie -> Fussweg
+const DETOUR = 1.25;         // Luftlinie -> Fussweg (nur noch für Parkhäuser)
+const MAX_DETOUR = 1.6;      // Fussweg über das Strassennetz höchstens so viel länger als Luftlinie (Fusswege/Treppen fehlen im Netz)
+const WALK_WEIGHT = 1.5;     // eine Minute zu Fuss "kostet" mehr als eine Minute im Auto
 const PARK_STREET = 45;      // s fürs Einparken
 const PARK_GARAGE = 120;     // s Einfahrt, Ticket, Rampe
-const CORRELATION = 0.7;     // Abhängigkeit der Plätze innerhalb eines Abschnitts
+const CORRELATION = 0.6;     // Abhängigkeit der Plätze innerhalb eines Abschnitts
 const REUSE_PENALTY = 25;   // s Strafe pro doppelt gefahrenem Abschnitt (der Nutzer will das nicht)
 const NO_FALLBACK = 900;     // s wenn kein Parkhaus erlaubt ist: "weiter suchen"
 const BEAM = 250;
@@ -52,28 +58,79 @@ export function spotAllowed(spot, opts) {
   return true;
 }
 
+/**
+ * Fussweg-Distanzen vom Ziel zu allen Kreuzungen über das Strassennetz (Dijkstra, Richtung egal).
+ * Ergebnis wird pro Ziel am Graphen gecacht.
+ */
+function walkDistances(graph, dest) {
+  const key = `${dest.lon},${dest.lat}`;
+  if (graph.walkCache?.key === key) return graph.walkCache;
+  const { nodes, segs, proj } = graph;
+  const [dx, dy] = proj.toXY(dest.lon, dest.lat);
+  // Ziel auf den nächsten Strassenabschnitt projizieren
+  let best = { d: Infinity };
+  for (const s of segs) {
+    let acc = 0;
+    for (let k = 1; k < s.xy.length; k++) {
+      const [ax, ay] = s.xy[k - 1], [bx, by] = s.xy[k];
+      const pl = Math.hypot(bx - ax, by - ay);
+      const r = pointSegDist(dx, dy, ax, ay, bx, by);
+      if (r.d < best.d) best = { d: r.d, seg: s.id, off: acc + r.t * pl };
+      acc += pl;
+    }
+  }
+  const dist = new Float64Array(nodes.length).fill(Infinity);
+  const adj = nodes.map(() => []);
+  for (const s of segs) { adj[s.a].push([s.b, s.len]); adj[s.b].push([s.a, s.len]); }
+  const ds = segs[best.seg];
+  dist[ds.a] = Math.min(dist[ds.a], best.d + best.off);
+  dist[ds.b] = Math.min(dist[ds.b], best.d + ds.len - best.off);
+  // einfacher Dijkstra mit binärem Heap
+  const heap = [[dist[ds.a], ds.a], [dist[ds.b], ds.b]];
+  const push = (it) => { heap.push(it); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+  const pop = () => { const top = heap[0]; const last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+  heap.sort((a, b) => a[0] - b[0]);
+  while (heap.length) {
+    const [d, v] = pop();
+    if (d > dist[v]) continue;
+    for (const [w, len] of adj[v]) if (d + len < dist[w]) { dist[w] = d + len; push([dist[w], w]); }
+  }
+  graph.walkCache = { key, dist, destSeg: best.seg, destOff: best.off, destD: best.d };
+  return graph.walkCache;
+}
+
+/** Fussweg von einem Platz (auf Abschnitt s, an Position off) zum Ziel. */
+function spotWalk(graph, wc, s, off, sp, dest) {
+  let net = Math.min(wc.dist[s.a] + off, wc.dist[s.b] + s.len - off);
+  if (s.id === wc.destSeg) net = Math.min(net, Math.abs(off - wc.destOff) + wc.destD);
+  const straight = haversine(sp.lon, sp.lat, dest.lon, dest.lat);
+  // Im Netz fehlen Fusswege/Treppen: höchstens MAX_DETOUR × Luftlinie, mindestens Luftlinie.
+  return Math.max(straight, Math.min(net, straight * MAX_DETOUR));
+}
+
 /** Berechnet pro Strassenabschnitt den "Wert" (Fundwahrscheinlichkeit, mittlerer Fussweg). */
 export function evaluateSegments(graph, dest, opts) {
   const pTable = PRESSURE[opts.pressure];
+  const wc = walkDistances(graph, dest);
   let total = 0;
   for (const s of graph.segs) {
     s.val = null;
-    let logNone = 0, wSum = 0, pSum = 0;
+    let logNone = 0, wSum = 0, pSum = 0, maxW = 0;
     const ok = [];
-    for (const sp of s.spots || []) {
-      if (!spotAllowed(sp, opts)) continue;
-      const walk = haversine(sp.lon, sp.lat, dest.lon, dest.lat) * DETOUR;
-      if (walk > opts.maxWalk) continue;
+    (s.spots || []).forEach((sp, i) => {
+      if (!spotAllowed(sp, opts)) return;
+      const walk = spotWalk(graph, wc, s, s.spotOff[i], sp, dest);
+      if (walk > opts.maxWalk) return;
       const p = pTable[sp.cat];
-      logNone += Math.log(1 - p); pSum += p; wSum += p * walk;
+      logNone += Math.log(1 - p); pSum += p; wSum += p * walk; maxW = Math.max(maxW, walk);
       ok.push(sp);
-    }
+    });
     if (ok.length) {
       // Plätze in derselben Strasse sind nicht unabhängig (ist einer besetzt, sind es die Nachbarn meist auch).
       // Darum zählen n Plätze nur wie n^CORRELATION unabhängige.
       const nEff = Math.pow(ok.length, CORRELATION);
       const pFind = 1 - Math.exp(logNone / ok.length * nEff);
-      s.val = { pFind, walk: wSum / pSum, spots: ok };
+      s.val = { pFind, walk: wSum / pSum, maxWalk: maxW, spots: ok };
       total += ok.length;
     }
   }
@@ -91,11 +148,11 @@ export function rankGarages(garages, live, dest, opts) {
     const full = l ? (!l.open || l.free === 0) : false;
     const tooLow = opts.carHeight && g.maxheight && g.maxheight < opts.carHeight;
     const price = opts.priceOf ? opts.priceOf(g) : null;
-    let score = walk / WALK_SPEED;
+    let score = walk / WALK_SPEED * WALK_WEIGHT;
     // Preis zählt mit: 1 CHF ~ 20 s. Unbekannter Preis -> typischer Zürcher Tarif (~CHF 4/h).
     score += (price ?? 4 * Math.max(1, opts.duration / 60)) * 20;
     if (!l) score += 120 + 6000 / Math.max(g.plaetze || 0, 10); // Belegung unbekannt -> Risiko, bei kleinen Häusern grösser
-    else if (l.free < 10) score += 300;         // fast voll
+    else score += 600 * Math.exp(-l.free / 12);  // wenige freie Plätze -> bis man dort ist, evtl. voll (13 frei: +200 s, 80 frei: +1 s)
     if (full) score += 10000;
     if (tooLow) score += 20000;
     list.push({ ...g, walk, live: l, full, tooLow, score, price });
@@ -107,7 +164,7 @@ export function rankGarages(garages, live, dest, opts) {
 function fallbackCost(node, garage, opts) {
   if (!garage || !opts.allowGarage) return NO_FALLBACK;
   const drive = haversine(node.lon, node.lat, garage.lon, garage.lat) * 1.4 / DRIVE_SPEED;
-  return drive + PARK_GARAGE + garage.walk / WALK_SPEED + opts.garagePenalty;
+  return drive + PARK_GARAGE + garage.walk / WALK_SPEED * WALK_WEIGHT + opts.garagePenalty;
 }
 
 /** Beam Search nach der besten Suchrunde ab startNode. */
@@ -118,6 +175,9 @@ export function planSearchLoop(graph, startNode, opts, garage) {
   const pathHas = (path, segId) => { for (let p = path; p; p = p.parent) if (edges[p.eid].seg === segId) return true; return false; };
 
   const turnOk = graph.turnAllowed || (() => true);
+  const q = AREA_FULL[opts.pressure] ?? 0;
+  // Erwartete Kosten = (1-q) · normale Suche + q · "Quartier voll": ganze Runde umsonst, dann Plan B.
+  const evalJ = (cost, pnf, t, node) => (1 - q) * (cost + pnf * (t + fb[node])) + q * (t + fb[node]);
   const init = { node: startNode, prevSeg: -1, prevEdge: -1, t: 0, cost: 0, pnf: 1, path: null, steps: 0 };
   init.J = fb[startNode];
   let best = init;
@@ -141,12 +201,12 @@ export function planSearchLoop(graph, startNode, opts, garage) {
           cost += pnf * REUSE_PENALTY;
         } else if (seg.val) {
           const g = pnf * seg.val.pFind;
-          cost += g * (st.t + dt / 2 + PARK_STREET + seg.val.walk / WALK_SPEED);
+          cost += g * (st.t + dt / 2 + PARK_STREET + seg.val.walk / WALK_SPEED * WALK_WEIGHT);
           pnf *= 1 - seg.val.pFind;
         }
         const t = st.t + dt;
         const ns = { node: e.to, prevSeg: e.seg, prevEdge: eid, t, cost, pnf, path: { eid, parent: st.path }, steps: st.steps + 1 };
-        ns.J = cost + pnf * (t + fb[e.to]);
+        ns.J = evalJ(cost, pnf, t, e.to);
         const old = next.get(eid);
         if (!old || ns.J < old.J) next.set(eid, ns);
         if (ns.J < best.J) best = ns;
@@ -161,6 +221,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
     const r = planSearchLoop(graph, startNode, { ...opts, allowGarage: false }, null);
     return { ...r, garageFaster: true, garageDirect: init.J };
   }
+  if (!best.path && bestRoute) best = bestRoute; // lohnt sich kaum – trotzdem die beste kurze Runde zeigen
 
   // Pfad rekonstruieren
   const route = [];
@@ -168,17 +229,18 @@ export function planSearchLoop(graph, startNode, opts, garage) {
   route.reverse();
 
   const seenSegs = new Set();
-  let dist = 0, spotsPassed = 0, reused = 0;
+  let dist = 0, spotsPassed = 0, reused = 0, maxWalk = 0;
   for (const eid of route) {
     const e = edges[eid];
     dist += e.len;
     if (seenSegs.has(e.seg)) { reused++; continue; }
     seenSegs.add(e.seg);
-    if (segs[e.seg].val) spotsPassed += segs[e.seg].val.spots.length;
+    const v = segs[e.seg].val;
+    if (v) { spotsPassed += v.spots.length; maxWalk = Math.max(maxWalk, v.maxWalk); }
   }
   return {
-    route, dist, driveTime: best.t, spotsPassed, reused,
-    pFound: 1 - best.pnf, expectedTotal: best.J,
+    route, dist, driveTime: best.t, spotsPassed, reused, maxWalk,
+    pFound: (1 - q) * (1 - best.pnf), expectedTotal: best.J,
     garageFaster: false, garageDirect: init.J,
   };
 }

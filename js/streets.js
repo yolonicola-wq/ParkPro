@@ -200,6 +200,9 @@ export function snapSpots(graph, spots, maxDist = 25) {
   const key = (cx, cy) => cx * 100003 + cy;
   for (const s of graph.segs) {
     s.spots = [];
+    s.spotOff = []; // Position des Platzes entlang des Abschnitts (m ab Knoten a)
+    s.cum = [0];
+    for (let k = 1; k < s.xy.length; k++) s.cum.push(s.cum[k - 1] + Math.hypot(s.xy[k][0] - s.xy[k - 1][0], s.xy[k][1] - s.xy[k - 1][1]));
     for (let k = 1; k < s.xy.length; k++) {
       const [ax, ay] = s.xy[k - 1], [bx, by] = s.xy[k];
       const x0 = Math.floor(Math.min(ax, bx) / CELL), x1 = Math.floor(Math.max(ax, bx) / CELL);
@@ -220,10 +223,10 @@ export function snapSpots(graph, spots, maxDist = 25) {
       for (const [sid, k] of grid.get(key(cx + dx, cy + dy)) || []) {
         const s = graph.segs[sid];
         const r = pointSegDist(px, py, s.xy[k - 1][0], s.xy[k - 1][1], s.xy[k][0], s.xy[k][1]);
-        if (r.d <= maxDist && (!best || r.d < best.d)) best = { d: r.d, sid };
+        if (r.d <= maxDist && (!best || r.d < best.d)) best = { d: r.d, sid, off: s.cum[k - 1] + r.t * (s.cum[k] - s.cum[k - 1]) };
       }
     }
-    if (best) { graph.segs[best.sid].spots.push(sp); snapped++; }
+    if (best) { const s = graph.segs[best.sid]; s.spots.push(sp); s.spotOff.push(best.off); snapped++; }
   }
   return snapped;
 }

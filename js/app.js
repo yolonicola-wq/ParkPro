@@ -413,7 +413,7 @@ function renderResult() {
   const { loop, opts } = r;
   const dest = state.dest;
 
-  map.getSource('walk').setData(circlePolygon(dest.lon, dest.lat, opts.maxWalk / 1.25));
+  map.getSource('walk').setData(circlePolygon(dest.lon, dest.lat, opts.maxWalk));
   if (loop && loop.route.length) {
     map.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: routeCoords(loop.route) }, properties: {} });
     const seen = new Set();
@@ -444,7 +444,7 @@ function renderResult() {
     html += `<div class="plan"><header><span class="badge">Plan A</span><h3>Keine Suchrunde</h3></header>
       <p class="meta">${r.candidates ? 'Ein Parkhaus ist hier klar schneller als die Suche auf der Strasse.' : `Keine passenden Strassenparkplätze innerhalb von ${opts.maxWalk} m Fussweg${opts.duration > 60 ? ' für diese Parkdauer (Blaue Zone erlaubt nur 1 h)' : ''}.`}</p></div>`;
   } else {
-    const chance = loop.pFound > 0.95 ? '> 95' : Math.round(loop.pFound * 100);
+    const chance = Math.round(loop.pFound * 100);
     html += `<div class="plan primary">
       <header><span class="badge">Plan A</span><h3>Suchrunde Strasse</h3></header>
       <div class="stats">
@@ -453,6 +453,7 @@ function renderResult() {
         <div class="stat"><b>${chance} %</b><span>Chance</span></div>
       </div>
       <p class="meta">≈ ${fmtMin(loop.driveTime)} Fahrt · erwartet ≈ ${fmtMin(loop.expectedTotal)} bis du am Ziel bist${loop.reused ? ` · ${loop.reused}× doppelt (unvermeidbar)` : ' · keine doppelten Wege'}</p>
+      <p class="meta">🚶 Fussweg vom weitesten Platz der Runde: ${fmtDist(loop.maxWalk)} (≈ ${fmtMin(loop.maxWalk / 1.3)})</p>
       ${loop.garageFaster && r.planB ? `<p class="meta free-low">Tipp: Bei diesem Parkdruck ist das Parkhaus ${esc(r.planB.name)} vermutlich schneller (≈ ${fmtMin(loop.garageDirect)}).</p>` : ''}
       <div class="legend">${CATEGORIES.filter(c => opts.cats.includes(c.id)).map(c => `<span><i style="--c:${c.color}"></i>${c.label}</span>`).join('')}</div>
       <div class="actions">
