@@ -237,54 +237,135 @@ async function refreshLive() {
 refreshLive();
 setInterval(refreshLive, 2 * 60 * 1000);
 
-// ---------------------------------------------------------------- Suche (Nominatim)
-async function geocode(q) {
-  const url = new URL('https://nominatim.openstreetmap.org/search');
-  url.search = new URLSearchParams({
-    format: 'jsonv2', q: /zürich|zurich/i.test(q) ? q : `${q}, Zürich`, limit: '6', countrycodes: 'ch', viewbox: '8.44,47.44,8.63,47.32', bounded: '1', addressdetails: '0',
+// ---------------------------------------------------------------- Suche mit Vorschlägen beim Tippen
+// Adressen (mit Hausnummer): Bund/swisstopo. Orte & Geschäfte (z.B. "Kunsthaus", "HB"): Photon (OpenStreetMap).
+// Beide sind für Suche-beim-Tippen gedacht (Nominatim verbietet das, wird nur noch als Rückfall beim Absenden genutzt).
+const ZH_BOX = { w: 8.44, s: 47.315, e: 8.63, n: 47.44 };
+const inZh = (lon, lat) => lon >= ZH_BOX.w && lon <= ZH_BOX.e && lat >= ZH_BOX.s && lat <= ZH_BOX.n;
+const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, '');
+
+async function searchAddresses(q, signal) {
+  const url = `https://api3.geo.admin.ch/rest/services/api/SearchServer?type=locations&origins=address&limit=20&sr=4326&searchText=${encodeURIComponent(q)}`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) return [];
+  const { results = [] } = await res.json();
+  return results.map(r => r.attrs).filter(a => inZh(a.lon, a.lat)).map(a => {
+    const label = stripTags(a.label);              // "Langstrasse 10 8004 Zürich"
+    const m = label.match(/^(.*?)\s+(\d{4}\s+.*)$/);
+    return { kind: 'address', title: m ? m[1] : label, sub: m ? m[2] : 'Zürich', lon: a.lon, lat: a.lat };
   });
-  const res = await fetch(url, { headers: { 'Accept-Language': 'de' } });
-  if (!res.ok) throw new Error('Adresssuche nicht erreichbar');
-  return res.json();
 }
 
+async function searchPlaces(q, signal) {
+  const url = `https://photon.komoot.io/api/?lang=de&limit=10&lat=47.3769&lon=8.5417&bbox=${ZH_BOX.w},${ZH_BOX.s},${ZH_BOX.e},${ZH_BOX.n}&q=${encodeURIComponent(q)}`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) return [];
+  const { features = [] } = await res.json();
+  const SKIP = new Set(['bus_stop', 'tram_stop', 'platform', 'stop_position', 'stop']);
+  return features.filter(f => !SKIP.has(f.properties.osm_value)).map(f => {
+    const p = f.properties;
+    const street = [p.street, p.housenumber].filter(Boolean).join(' ');
+    const title = p.name || street;
+    const sub = [p.name ? street : '', [p.postcode, p.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    return { kind: p.name && p.osm_key !== 'highway' && p.osm_key !== 'place' ? 'place' : 'address', title, sub, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] };
+  });
+}
+
+async function suggest(q, signal) {
+  const [addr, places] = await Promise.all([
+    searchAddresses(q, signal).catch(() => []),
+    searchPlaces(q, signal).catch(() => []),
+  ]);
+  // Mit Hausnummer zuerst Adressen, sonst zuerst Orte; Doppelte (gleicher Name, < 60 m) weglassen
+  const ordered = /\d/.test(q) ? [...addr, ...places] : [...places.slice(0, 4), ...addr, ...places.slice(4)];
+  const out = [];
+  for (const h of ordered) {
+    if (out.some(o => o.title === h.title && haversine(o.lon, o.lat, h.lon, h.lat) < 60)) continue;
+    out.push(h);
+    if (out.length >= 7) break;
+  }
+  return out;
+}
+
+const search = { hits: [], active: -1, ctrl: null, timer: null };
+
+function renderSuggestions() {
+  const list = $('suggestions');
+  if (!search.hits.length) { list.hidden = true; $('destInput').setAttribute('aria-expanded', 'false'); return; }
+  list.innerHTML = search.hits.map((h, i) => `
+    <li role="option" id="sug-${i}" data-i="${i}" aria-selected="${i === search.active}"${i === search.active ? ' class="active"' : ''}>
+      <span class="sug-ic">${icon(h.kind === 'place' ? 'star' : 'pin', 18)}</span>
+      <span class="sug-txt">${esc(h.title)}<small>${esc(h.sub)}</small></span>
+    </li>`).join('');
+  list.hidden = false;
+  $('destInput').setAttribute('aria-expanded', 'true');
+  $('destInput').setAttribute('aria-activedescendant', search.active >= 0 ? `sug-${search.active}` : '');
+}
+
+$('destInput').addEventListener('input', () => {
+  const q = $('destInput').value.trim();
+  clearTimeout(search.timer);
+  search.ctrl?.abort();
+  if (q.length < 2) { search.hits = []; renderSuggestions(); return; }
+  search.timer = setTimeout(async () => {
+    search.ctrl = new AbortController();
+    try {
+      search.hits = await suggest(q, search.ctrl.signal);
+      search.active = -1;
+      renderSuggestions();
+    } catch { /* abgebrochen */ }
+  }, 220);
+});
+
+$('destInput').addEventListener('keydown', (e) => {
+  if (!search.hits.length) return;
+  if (e.key === 'ArrowDown') { search.active = (search.active + 1) % search.hits.length; renderSuggestions(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { search.active = (search.active - 1 + search.hits.length) % search.hits.length; renderSuggestions(); e.preventDefault(); }
+  else if (e.key === 'Escape') { search.hits = []; renderSuggestions(); }
+});
+
+$('suggestions').addEventListener('pointerdown', (e) => e.preventDefault()); // Fokus im Feld behalten
+$('suggestions').addEventListener('click', (e) => {
+  const li = e.target.closest('li[data-i]');
+  if (li) pickHit(search.hits[+li.dataset.i]);
+});
+$('destInput').addEventListener('blur', () => setTimeout(() => { search.hits = []; renderSuggestions(); }, 150));
+$('destInput').addEventListener('focus', () => { if ($('destInput').value.trim().length >= 2) $('destInput').dispatchEvent(new Event('input')); });
+
+// Absenden (Enter / "Los"): markierter bzw. erster Vorschlag, sonst Rückfall auf Nominatim
 $('searchForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const q = $('destInput').value.trim();
-  const list = $('suggestions');
   if (!q) return;
+  if (search.hits.length) { pickHit(search.hits[Math.max(0, search.active)]); return; }
   try {
     status('Suche Adresse …');
-    const hits = await geocode(q);
+    let hits = await suggest(q);
+    if (!hits.length) {
+      const url = new URL('https://nominatim.openstreetmap.org/search');
+      url.search = new URLSearchParams({ format: 'jsonv2', q: /zürich|zurich/i.test(q) ? q : `${q}, Zürich`, limit: '1', countrycodes: 'ch', viewbox: '8.44,47.44,8.63,47.32', bounded: '1' });
+      const res = await fetch(url, { headers: { 'Accept-Language': 'de' } });
+      const j = res.ok ? await res.json() : [];
+      hits = j.map(h => ({ title: h.display_name.split(', ')[0], sub: h.display_name.split(', ').slice(1, 3).join(', '), lon: +h.lon, lat: +h.lat }));
+    }
     status(null);
-    if (!hits.length) { status('Keine Adresse in Zürich gefunden', { error: true, ms: 3000 }); list.hidden = true; return; }
-    if (hits.length === 1) { pickHit(hits[0]); return; }
-    list.innerHTML = hits.map((h, i) => {
-      const [first, ...rest] = h.display_name.split(', ');
-      return `<li tabindex="0" data-i="${i}">${esc(first)}<small>${esc(rest.slice(0, 3).join(', '))}</small></li>`;
-    }).join('');
-    list.hidden = false;
-    list.querySelectorAll('li').forEach(li => {
-      const go = () => pickHit(hits[+li.dataset.i]);
-      li.addEventListener('click', go);
-      li.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-    });
-  } catch (e) {
-    status(e.message, { error: true, ms: 4000 });
+    if (!hits.length) { status('Keine Adresse in Zürich gefunden', { error: true, ms: 3000 }); return; }
+    pickHit(hits[0]);
+  } catch {
+    status('Adresssuche nicht erreichbar', { error: true, ms: 4000 });
   }
 });
 
 function pickHit(h) {
-  $('suggestions').hidden = true;
-  const label = h.display_name.split(', ').slice(0, 2).join(', ');
-  $('destInput').value = label;
-  setDestination({ lon: +h.lon, lat: +h.lat, label });
+  search.hits = []; search.active = -1; renderSuggestions();
+  $('destInput').value = h.title;
+  $('destInput').blur();
+  setDestination({ lon: +h.lon, lat: +h.lat, label: h.kind === 'place' || !h.sub ? h.title : `${h.title}, ${h.sub.replace(/^\d{4}\s+/, '')}` });
 }
 
 // ---------------------------------------------------------------- Planung
 async function setDestination(dest) {
   state.dest = dest;
-  if (window.innerWidth < 820) $('settings').open = false; // auf dem Handy Platz für die Ergebnisse
   destMarker.setLngLat([dest.lon, dest.lat]).addTo(map);
   if (sheet.idx === 0) setSheet(1);
   await plan();
@@ -596,14 +677,28 @@ $('results').addEventListener('click', (e) => {
 });
 
 // ---------------------------------------------------------------- UI-Ereignisse
-$('maxWalk').addEventListener('input', () => { $('maxWalkOut').textContent = `${$('maxWalk').value} m`; });
-for (const el of document.querySelectorAll('#settings input, #settings select')) {
+$('maxWalk').addEventListener('input', () => { $('maxWalkOut').textContent = `${$('maxWalk').value} m`; updateSummary(); });
+for (const el of document.querySelectorAll('#settingsSheet input, #settingsSheet select, #catChips input')) {
   el.addEventListener('change', () => {
     saveSettings();
+    updateSummary();
     if (!state.dest) return;
     if (el.id === 'startMode' || el.id === 'maxWalk') plan(); else replan();
   });
 }
+
+// Einstellungsfenster (iOS-Sheet): Chip unter der Suche öffnet es, "Fertig", Tippen daneben oder Esc schliesst es.
+function updateSummary() {
+  const d = +$('duration').value;
+  const dur = d >= 1440 ? 'ganzer Tag' : d < 60 ? `${d} min` : `${d / 60} h`;
+  $('settingsSummary').textContent = `${dur} · ${$('maxWalk').value} m`;
+  $('openSettings').setAttribute('aria-label', `Einstellungen: Parkdauer ${dur}, Fussweg bis ${$('maxWalk').value} Meter`);
+}
+const dlg = $('settingsSheet');
+$('openSettings').innerHTML = `${icon('sliders', 18)}${$('openSettings').innerHTML}`;
+$('openSettings').addEventListener('click', () => dlg.showModal());
+$('settingsDone').addEventListener('click', () => dlg.close());
+dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // Tippen auf den abgedunkelten Hintergrund
 // ---------------------------------------------------------------- Bottom Sheet (Handy)
 // Drei Rasthöhen wie ein iOS-Sheet: klein / mittel / gross. Ziehen am Griff oder Tippen zum Wechseln.
 const sheet = { idx: 1, startY: 0, startH: 0, moved: false };
@@ -622,7 +717,7 @@ function setSheet(idx) {
 const handle = $('panelHandle');
 handle.addEventListener('pointerdown', (e) => {
   sheet.startY = e.clientY; sheet.startH = $('panel').getBoundingClientRect().height; sheet.moved = false;
-  handle.setPointerCapture(e.pointerId);
+  try { handle.setPointerCapture(e.pointerId); } catch { /* z.B. synthetisches Ereignis */ }
   $('panel').classList.add('dragging');
 });
 handle.addEventListener('pointermove', (e) => {
@@ -648,10 +743,11 @@ handle.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { setSheet(sheet.idx - 1); e.preventDefault(); }
 });
 window.addEventListener('resize', () => setSheet(sheet.idx));
-setSheet(1);
+setSheet(0); // ohne Ziel klein, damit die Karte sichtbar ist
 
 restoreSettings();
 $('maxWalkOut').textContent = `${$('maxWalk').value} m`;
+updateSummary();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
