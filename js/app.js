@@ -1,4 +1,4 @@
-import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin } from './data.js';
+import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin } from './data.js';
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
@@ -205,9 +205,9 @@ const dataReady = (async () => {
     status('Lade Parkplatzdaten …');
     [state.spots, state.garages] = await Promise.all([loadParking(), loadGarages()]);
     await attachGarageHeights(state.garages).catch(() => {}); // Einfahrtshöhen aus OSM (optional)
-    const info = await loadGarageInfo().catch(() => ({}));
+    const [info, manual] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo()]);
     for (const g of state.garages) {
-      g.info = g.pls ? info[g.pls] : null;
+      g.info = (g.pls && info[g.pls]) || manual[g.name] || null;
       if (g.info?.hoehe) g.maxheight = g.info.hoehe; // Angabe des Betreibers ist genauer als OSM
     }
     status(`${state.spots.length.toLocaleString('de-CH')} Parkplätze geladen`, { ms: 2000 });
@@ -481,6 +481,11 @@ function garageReviewsUrl(g) {
   return 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query: `Parkhaus ${g.name}, ${g.adresse}, Zürich` });
 }
 
+/** Websuche nach den Tarifen eines Parkhauses, wenn wir keinen Preis kennen. */
+function garagePriceSearchUrl(g) {
+  return 'https://www.google.com/search?' + new URLSearchParams({ q: `Parkhaus ${g.name} ${g.adresse} Zürich Tarife` });
+}
+
 const fmtChf = (x) => Number.isInteger(x) ? String(x) : x.toFixed(2);
 function durationLabel(min) {
   if (min >= 1440) return 'den ganzen Tag';
@@ -577,8 +582,8 @@ function renderResult() {
     return `<div class="plan${primary ? ' primary' : ''}">
       <header><span class="badge">${badge}</span><h3><span class="pbadge" aria-hidden="true">P</span><span>${esc(g.name)}</span></h3></header>
       <p class="meta"><span class="${cls}">${esc(s.text)}</span> · ${g.plaetze} Plätze · ${fmtDist(g.walk)} zu Fuss (≈ ${fmtMin(g.walk / 1.3)})</p>
-      <p class="meta">${g.price != null ? `<b class="price">≈ CHF ${fmtChf(g.price)}</b> für ${esc(durationLabel(opts.duration))} · ` : 'Preis unbekannt · '}${g.maxheight ? `Einfahrt max. ${g.maxheight} m` : 'Höhe unbekannt'}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
-      <p class="meta">${esc(g.adresse)}${g.info?.oeffnung && !/durchgehend|24h/i.test(g.info.oeffnung) ? ` · <span class="free-low">${esc(g.info.oeffnung)}</span>` : ''}</p>
+      <p class="meta">${g.price != null ? `<b class="price">${g.price === 0 ? 'gratis' : `≈ CHF ${fmtChf(g.price)}`}</b> für ${esc(durationLabel(opts.duration))} · ` : 'Preis unbekannt · '}${g.maxheight ? `Einfahrt max. ${g.maxheight} m` : 'Höhe unbekannt'}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
+      <p class="meta">${esc(g.adresse)}${g.info?.oeffnung && !/durchgehend|24 ?h|24 Stunden/i.test(g.info.oeffnung) ? ` · <span class="free-low">${esc(g.info.oeffnung)}</span>` : ''}</p>
       ${g.info ? `<details class="tarif"><summary>Tarife &amp; Infos</summary>
         ${g.info.normalText ? `<p><b>Normal:</b> ${esc(g.info.normalText)}</p>` : ''}
         ${g.info.nacht ? `<p><b>Nacht:</b> ${esc(g.info.nacht)}</p>` : ''}
@@ -586,10 +591,12 @@ function renderResult() {
         ${g.info.oeffnung ? `<p><b>Offen:</b> ${esc(g.info.oeffnung)}</p>` : ''}
         ${g.info.besonderes ? `<p><b>Besonderes:</b> ${esc(g.info.besonderes)}</p>` : ''}
         ${g.info.betreiber ? `<p><b>Betreiberin:</b> ${esc(g.info.betreiber)}</p>` : ''}
+        <p>Quelle: <a href="${esc(g.info.quelle || g.link || 'https://www.pls-zh.ch')}" target="_blank" rel="noopener">${g.info.quelle ? esc(new URL(g.info.quelle).hostname.replace(/^www\./, '')) : 'Parkleitsystem Zürich'}</a>${g.info.geprueft ? `, geprüft ${esc(new Date(g.info.geprueft).toLocaleDateString('de-CH'))}` : ''}</p>
       </details>` : ''}
       <div class="actions">
         <a class="btn" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">${icon('navigate', 16)} Navigation</a>
         <a class="btn" href="${esc(garageReviewsUrl(g))}" target="_blank" rel="noopener">${icon('star', 16)} Bewertungen &amp; Fotos</a>
+        ${g.price == null ? `<a class="btn" href="${esc(garagePriceSearchUrl(g))}" target="_blank" rel="noopener">${icon('search', 16)} Preise suchen</a>` : ''}
         ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">PLS</a>` : ''}
       </div>
     </div>`;

@@ -38,6 +38,15 @@ export async function loadGarageInfo() {
   return res.json();
 }
 
+/** Von Hand recherchierte Tarife (offizielle Betreiberseiten) für Parkhäuser ohne Parkleitsystem. Map Name -> info. */
+export async function loadManualGarageInfo() {
+  try {
+    const res = await fetch('data/garage-prices-manual.json');
+    if (!res.ok) return {};
+    return (await res.json()).garages || {};
+  } catch { return {}; }
+}
+
 /**
  * Geschätzter Preis in CHF für eine Parkdauer (Minuten) nach Normal-Tarif, oder null wenn unbekannt.
  */
