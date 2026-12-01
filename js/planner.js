@@ -112,10 +112,14 @@ function spotWalk(graph, wc, s, off, sp, dest) {
 export function evaluateSegments(graph, dest, opts) {
   const pTable = PRESSURE[opts.pressure];
   const wc = walkDistances(graph, dest);
+  // Gebührenpflichtige Plätze "kosten" etwas: ~CHF 3/h, 1 CHF ~ 20 s. Mit "Gratis bevorzugen" deutlich mehr.
+  const hours = Math.min(opts.duration, 600) / 60;
+  const paidPenalty = (opts.preferFree ? 240 : 0) + 3 * Math.max(0.5, hours) * 20;
   let total = 0;
   for (const s of graph.segs) {
     s.val = null;
-    let logNone = 0, wSum = 0, pSum = 0, maxW = 0;
+    if (opts.exclude?.has(s.id)) continue; // schon abgefahren (erweiterte Runde)
+    let logNone = 0, wSum = 0, pSum = 0, maxW = 0, xSum = 0;
     const ok = [];
     (s.spots || []).forEach((sp, i) => {
       if (!spotAllowed(sp, opts)) return;
@@ -123,6 +127,7 @@ export function evaluateSegments(graph, dest, opts) {
       if (walk > opts.maxWalk) return;
       const p = pTable[sp.cat];
       logNone += Math.log(1 - p); pSum += p; wSum += p * walk; maxW = Math.max(maxW, walk);
+      if (sp.cat === 2) xSum += p * paidPenalty;
       ok.push(sp);
     });
     if (ok.length) {
@@ -130,7 +135,7 @@ export function evaluateSegments(graph, dest, opts) {
       // Darum zählen n Plätze nur wie n^CORRELATION unabhängige.
       const nEff = Math.pow(ok.length, CORRELATION);
       const pFind = 1 - Math.exp(logNone / ok.length * nEff);
-      s.val = { pFind, walk: wSum / pSum, maxWalk: maxW, spots: ok };
+      s.val = { pFind, walk: wSum / pSum, extra: xSum / pSum, maxWalk: maxW, spots: ok };
       total += ok.length;
     }
   }
@@ -201,7 +206,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
           cost += pnf * REUSE_PENALTY;
         } else if (seg.val) {
           const g = pnf * seg.val.pFind;
-          cost += g * (st.t + dt / 2 + PARK_STREET + seg.val.walk / WALK_SPEED * WALK_WEIGHT);
+          cost += g * (st.t + dt / 2 + PARK_STREET + seg.val.walk / WALK_SPEED * WALK_WEIGHT + seg.val.extra);
           pnf *= 1 - seg.val.pFind;
         }
         const t = st.t + dt;

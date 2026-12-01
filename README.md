@@ -32,6 +32,17 @@ Online geht es ohne Server, z.B. mit GitHub Pages: einfach alle Dateien ins Repo
    Bereits gesehene Abschnitte bringen nichts Neues, doppelt fahren kostet also nur Zeit (+ Strafe).
 5. **Beam Search** über den Graphen (250 Kandidaten, bis 15 min Fahrt). Rechenzeit: < 10 ms.
 
+## Navigation
+
+`js/nav.js` – ParkPro navigiert selbst, ohne App-Wechsel:
+
+- **Anfahrt** vom GPS-Standort zum Start der Runde über OSRM (routing.openstreetmap.de, kein Key)
+- **Suchrunde** exakt wie geplant, Abbiegehinweise aus dem eigenen Graphen, Sprachansagen (abschaltbar)
+- Vom Weg abgekommen → neue Route bzw. neue Runde (ohne bereits gefahrene Strassen)
+- Runde fertig ohne Platz → **Erweiterte Runde** (+150 m Fussweg, nur neue Strassen) oder **Plan B** Parkhaus
+- **Parkiert ✓** → Fussweg zum Ziel + Hinweis (Parkscheibe / Parkuhr)
+- **Testfahrt**: simuliert die Fahrt am Schreibtisch (`?simspeed=8` für schneller)
+
 ## Daten
 
 | Datei | Quelle | Aktualisieren |

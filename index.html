@@ -40,6 +40,7 @@
           <label class="chip"><input type="checkbox" value="1" checked><i style="--c:#16a34a"></i>Weiss gratis</label>
           <label class="chip"><input type="checkbox" value="2" checked><i style="--c:#ea580c"></i>Weiss mit Gebühr</label>
         </div>
+        <label class="toggle"><input type="checkbox" id="preferFree"> Gratis bevorzugen (Blaue Zone, Weiss gratis)</label>
         <label class="toggle"><input type="checkbox" id="allowGarage" checked> Parkhaus als Plan B / C</label>
       </div>
 
@@ -89,6 +90,26 @@
   </aside>
 
   <div id="status" class="status" role="status" hidden></div>
+
+  <div id="nav" class="nav" hidden>
+    <div class="nav-top">
+      <div id="navArrow" class="nav-arrow" aria-hidden="true">↑</div>
+      <div class="nav-instr">
+        <div id="navDist" class="nav-dist"></div>
+        <div id="navText" class="nav-text"></div>
+      </div>
+      <button id="navMute" class="nav-icon" aria-label="Ton an/aus">🔊</button>
+    </div>
+    <div class="nav-bottom">
+      <div id="navInfo" class="nav-info"></div>
+      <div class="nav-actions">
+        <button id="navParked" class="btn primary big">Parkiert ✓</button>
+        <button id="navPlanB" class="btn big">🅿️ Plan B</button>
+        <button id="navStop" class="btn big" aria-label="Navigation beenden">✕</button>
+      </div>
+    </div>
+    <div id="navSheet" class="nav-sheet" hidden></div>
+  </div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script type="module" src="js/app.js"></script>

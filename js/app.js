@@ -2,6 +2,7 @@ import { CATEGORIES, loadParking, loadGarages, loadGarageInfo, garagePrice, load
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
+import { startNavigation } from './nav.js';
 
 const ZURICH = { lon: 8.5417, lat: 47.3769 };
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
@@ -28,6 +29,7 @@ function readOpts() {
     duration: +$('duration').value,
     maxWalk: +$('maxWalk').value,
     allowGarage: $('allowGarage').checked,
+    preferFree: $('preferFree').checked,
     pressure: p === 'auto' ? autoPressure() : p,
     pressureAuto: p === 'auto',
     carHeight: Number.isFinite(h) ? h : null,
@@ -42,7 +44,7 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       cats: readOpts().cats, duration: $('duration').value, maxWalk: $('maxWalk').value,
-      allowGarage: $('allowGarage').checked, pressure: $('pressure').value,
+      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, pressure: $('pressure').value,
       carHeight: $('carHeight').value, startMode: $('startMode').value,
     }));
   } catch { /* Speicher nicht verfügbar */ }
@@ -54,6 +56,7 @@ function restoreSettings() {
   document.querySelectorAll('#catChips input').forEach(i => { i.checked = s.cats?.includes(+i.value) ?? i.checked; });
   for (const k of ['duration', 'maxWalk', 'pressure', 'carHeight', 'startMode']) if (s[k] != null) $(k).value = s[k];
   if (s.allowGarage != null) $('allowGarage').checked = s.allowGarage;
+  if (s.preferFree != null) $('preferFree').checked = s.preferFree;
 }
 
 // ---------------------------------------------------------------- Status
@@ -168,7 +171,7 @@ map.on('load', () => {
   markMapReady();
 
   map.on('click', (e) => {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || nav) return;
     setDestination({ lon: e.lngLat.lng, lat: e.lngLat.lat, label: 'Punkt auf der Karte' });
   });
 
@@ -203,7 +206,7 @@ async function refreshLive() {
   try {
     state.live = await loadLiveOccupancy();
     renderGarages();
-    if (state.result) replan();
+    if (state.result && !nav) replan();
   } catch {
     state.live = null; // Plan B funktioniert auch ohne Live-Daten
   }
@@ -457,7 +460,9 @@ function renderResult() {
       ${loop.garageFaster && r.planB ? `<p class="meta free-low">Tipp: Bei diesem Parkdruck ist das Parkhaus ${esc(r.planB.name)} vermutlich schneller (≈ ${fmtMin(loop.garageDirect)}).</p>` : ''}
       <div class="legend">${CATEGORIES.filter(c => opts.cats.includes(c.id)).map(c => `<span><i style="--c:${c.color}"></i>${c.label}</span>`).join('')}</div>
       <div class="actions">
-        <a class="btn primary" href="${esc(googleMapsUrl(loop.route))}" target="_blank" rel="noopener">Runde in Google Maps</a>
+        <button class="btn primary" data-act="nav">▶ Navigation starten</button>
+        <button class="btn" data-act="sim">Testfahrt</button>
+        <a class="btn" href="${esc(googleMapsUrl(loop.route))}" target="_blank" rel="noopener">Google Maps</a>
       </div>
     </div>`;
   }
@@ -510,6 +515,61 @@ function fitToResult() {
     maxZoom: 17, duration: 800,
   });
 }
+
+// ---------------------------------------------------------------- Navigation
+let nav = null;
+function startNav(simulate) {
+  const r = state.result;
+  if (!r?.loop?.route.length) return;
+  nav?.stop();
+  nav = startNavigation({
+    map, dest: state.dest, loop: r.loop, graph: state.graph, planB: r.planB, simulate,
+    simSpeed: +new URLSearchParams(location.search).get('simspeed') || 1, // nur zum Testen: ?simspeed=8
+    // Testfahrt: Anfahrt aus ca. 1 km Entfernung simulieren (vom HB, oder vom Stauffacher wenn das Ziel beim HB ist)
+    simOrigin: haversine(state.dest.lon, state.dest.lat, 8.5402, 47.3779) > 700 ? { lon: 8.5402, lat: 47.3779 } : { lon: 8.5290, lat: 47.3730 },
+    status: (msg, ms) => status(msg, { ms: ms || 0 }),
+    replanLoop,
+    spotAt,
+    onExit: () => { nav = null; if (state.result) renderResult(); },
+  });
+}
+
+/** Neue Runde ab einer Position (Umweg gefahren oder erweiterte Runde nach erfolgloser Suche). */
+async function replanLoop(pos, { extraWalk = 0, exclude } = {}) {
+  const opts = { ...readOpts(), exclude };
+  opts.maxWalk += extraWalk;
+  const radius = opts.maxWalk + GRAPH_MARGIN;
+  if (state.graph.radius < radius) {
+    const graph = await loadStreetGraph(state.dest.lon, state.dest.lat, radius);
+    graph.radius = radius;
+    snapSpots(graph, spotsWithin(state.spots, state.dest.lon, state.dest.lat, radius + 50));
+    state.graph = graph;
+    exclude = null; // Abschnitt-IDs des alten Graphen gelten nicht mehr
+    opts.exclude = null;
+  }
+  const n = evaluateSegments(state.graph, state.dest, opts);
+  if (!n) return null;
+  const start = nearestNode(state.graph, pos.lon, pos.lat);
+  const planB = state.result?.planB;
+  const loop = planSearchLoop(state.graph, start, opts, planB);
+  return { loop, graph: state.graph };
+}
+
+/** Nächster Strassenparkplatz (≤ 25 m) – für den Hinweis nach dem Parkieren. */
+function spotAt(pos) {
+  let best = null, bd = 25;
+  for (const s of spotsWithin(state.spots, pos.lon, pos.lat, 25)) {
+    const d = haversine(pos.lon, pos.lat, s.lon, s.lat);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+
+$('results').addEventListener('click', (e) => {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'nav') startNav(false);
+  if (act === 'sim') startNav(true);
+});
 
 // ---------------------------------------------------------------- UI-Ereignisse
 $('maxWalk').addEventListener('input', () => { $('maxWalkOut').textContent = `${$('maxWalk').value} m`; });

@@ -1,0 +1,495 @@
+// Navigation in ParkPro: Anfahrt (OSRM) + Suchrunde (eigener Graph), GPS-Verfolgung,
+// Abbiegehinweise mit Sprachausgabe, "Parkiert"-Knopf, Plan B und erweiterte Runde.
+import { haversine, makeProjection, pointSegDist } from './geo.js';
+
+const OSRM = [
+  'https://routing.openstreetmap.de/routed-car/route/v1/driving',
+  'https://router.project-osrm.org/route/v1/driving',
+];
+const OFF_ROUTE_M = 45;      // weiter weg = von der Route abgekommen
+const OFF_ROUTE_FIXES = 3;   // so viele GPS-Punkte in Folge, dann neu berechnen
+const ANNOUNCE_FAR = 150;    // m: "In 150 Metern rechts …"
+const ANNOUNCE_NOW = 35;     // m: "Jetzt rechts …"
+
+// ------------------------------------------------------------------ Texte
+const MOD = {
+  left: ['links', '←'], right: ['rechts', '→'], 'slight left': ['leicht links', '↖'], 'slight right': ['leicht rechts', '↗'],
+  'sharp left': ['scharf links', '↙'], 'sharp right': ['scharf rechts', '↘'], straight: ['geradeaus', '↑'], uturn: ['wenden', '↩'],
+};
+
+function osrmManeuver(step) {
+  const m = step.maneuver;
+  const name = step.name || step.ref || '';
+  const [dir, icon] = MOD[m.modifier] || ['geradeaus', '↑'];
+  const into = name ? ` in ${name}` : '';
+  switch (m.type) {
+    case 'depart': return { text: `Losfahren${name ? ` auf ${name}` : ''}`, icon: '↑', silent: true };
+    case 'arrive': return null;
+    case 'roundabout': case 'rotary': case 'roundabout turn':
+      return { text: `Im Kreisel ${m.exit || 1}. Ausfahrt${name ? ` – ${name}` : ''}`, icon: '⟳' };
+    case 'new name': case 'continue':
+      if (!m.modifier || m.modifier === 'straight') return name ? { text: `Weiter auf ${name}`, icon: '↑', silent: true } : null;
+      return { text: `${cap(dir)} halten${into}`, icon };
+    case 'fork': return { text: `An der Gabelung ${dir}${into}`, icon };
+    case 'end of road': return { text: `Am Strassenende ${dir}${into}`, icon };
+    case 'merge': return { text: `Einfädeln${into}`, icon };
+    default:
+      if (m.modifier === 'straight') return { text: `Geradeaus${into}`, icon };
+      if (m.modifier === 'uturn') return { text: 'Wenden', icon };
+      return { text: `${cap(dir)} abbiegen${into}`, icon };
+  }
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function bearing([lon1, lat1], [lon2, lat2]) {
+  const x = (lon2 - lon1) * Math.cos(((lat1 + lat2) / 2) * Math.PI / 180);
+  const y = lat2 - lat1;
+  return (Math.atan2(x, y) * 180 / Math.PI + 360) % 360;
+}
+const angleDiff = (a, b) => ((b - a + 540) % 360) - 180; // >0 = rechts
+
+// ------------------------------------------------------------------ Routenteile
+/** Anfahrt über OSRM. Liefert {coords, maneuvers:[{idx, text, icon}], dist}. */
+export async function osrmRoute(from, to) {
+  let lastErr;
+  for (const base of OSRM) {
+    try {
+      const url = `${base}/${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson&steps=true`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+      if (!res.ok) throw new Error(`Routing ${res.status}`);
+      const j = await res.json();
+      const r = j.routes?.[0];
+      if (!r) throw new Error('Keine Route gefunden');
+      const coords = r.geometry.coordinates;
+      const maneuvers = [];
+      let searchFrom = 0;
+      for (const step of r.legs[0].steps) {
+        const loc = step.maneuver.location;
+        let idx = searchFrom, bd = Infinity;
+        for (let i = searchFrom; i < coords.length; i++) {
+          const d = Math.abs(coords[i][0] - loc[0]) + Math.abs(coords[i][1] - loc[1]);
+          if (d < bd) { bd = d; idx = i; }
+          if (d === 0) break;
+        }
+        searchFrom = idx;
+        const m = osrmManeuver(step);
+        if (m) maneuvers.push({ idx, ...m });
+      }
+      return { coords, maneuvers, dist: r.distance };
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('Routing nicht erreichbar');
+}
+
+/** Suchrunde aus dem eigenen Graphen inkl. Abbiegehinweise. */
+export function loopPart(graph, route) {
+  const { edges, segs, out } = graph;
+  const coordsOf = (eid) => { const e = edges[eid]; const c = segs[e.seg].coords; return e.reverse ? [...c].reverse() : c; };
+  const coords = [];
+  const startIdx = [];
+  for (const eid of route) {
+    const part = coordsOf(eid);
+    startIdx.push(Math.max(0, coords.length - 1));
+    for (const p of part) {
+      const last = coords[coords.length - 1];
+      if (!last || last[0] !== p[0] || last[1] !== p[1]) coords.push(p);
+    }
+  }
+  const maneuvers = [{ idx: 0, text: 'Suchrunde beginnt – Augen offen für freie Plätze', icon: '👀' }];
+  for (let i = 1; i < route.length; i++) {
+    const a = coordsOf(route[i - 1]), b = coordsOf(route[i]);
+    const ePrev = edges[route[i - 1]], eCur = edges[route[i]];
+    const inB = bearing(a[a.length - 2], a[a.length - 1]);
+    const outB = bearing(b[0], b[1]);
+    const d = angleDiff(inB, outB);
+    const name = segs[eCur.seg].name, prevName = segs[ePrev.seg].name;
+    const into = name ? ` in ${name}` : '';
+    let m = null;
+    if (eCur.seg === ePrev.seg || Math.abs(d) > 155) m = { text: 'Wenden', icon: '↩' };
+    else if (Math.abs(d) >= 35) {
+      const side = d > 0 ? 'rechts' : 'links';
+      const kind = Math.abs(d) < 60 ? `Leicht ${side}` : Math.abs(d) > 125 ? `Scharf ${side}` : cap(side);
+      const icon = d > 0 ? (Math.abs(d) < 60 ? '↗' : '→') : (Math.abs(d) < 60 ? '↖' : '←');
+      m = { text: `${kind} abbiegen${into}`, icon };
+    } else if (out[ePrev.to].length > 1 && name && name !== prevName) {
+      m = { text: `Geradeaus weiter${into}`, icon: '↑' };
+    }
+    if (m) maneuvers.push({ idx: startIdx[i], ...m });
+  }
+  maneuvers.push({ idx: coords.length - 1, text: 'Ende der Suchrunde', icon: '🏁', end: true });
+  return { coords, maneuvers };
+}
+
+/** Teile (Anfahrt, Runde, …) zu einem Pfad zusammensetzen. */
+function buildPath(parts, proj) {
+  const coords = [], cum = [], xy = [], maneuvers = [], ranges = [];
+  for (const part of parts) {
+    const offset = coords.length ? coords.length - 1 : 0;
+    const startLen = cum.length ? cum[cum.length - 1] : 0;
+    part.coords.forEach((c, i) => {
+      if (i === 0 && coords.length) return; // Übergangspunkt nicht doppelt
+      const prev = coords[coords.length - 1];
+      cum.push(prev ? cum[cum.length - 1] + haversine(prev[0], prev[1], c[0], c[1]) : 0);
+      coords.push(c);
+      xy.push(proj.toXY(c[0], c[1]));
+    });
+    // Punkt i des Teils liegt global bei offset + i (der erste Punkt fällt mit dem letzten des vorherigen Teils zusammen)
+    for (const m of part.maneuvers) maneuvers.push({ ...m, kind: part.kind, at: cum[Math.min(offset + m.idx, cum.length - 1)] });
+    ranges.push({ kind: part.kind, from: startLen, to: cum[cum.length - 1], segs: part.segs });
+  }
+  return { coords, cum, xy, maneuvers, ranges, total: cum[cum.length - 1] || 0 };
+}
+
+// ------------------------------------------------------------------ Navigation
+/**
+ * ctx: {
+ *   map, dest, loop, graph, planB, planC, simulate,
+ *   replanLoop(pos, {extraWalk, exclude}) -> Promise<{loop, graph}>   neue Runde ab Position
+ *   onExit()                                                            Navigation beendet
+ *   spotAt(pos) -> spot|null                                            nächster Parkplatz (für Hinweis nach dem Parkieren)
+ * }
+ */
+export function startNavigation(ctx) {
+  const { map, dest } = ctx;
+  const proj = makeProjection(dest.lon, dest.lat);
+  const $ = (id) => document.getElementById(id);
+  const el = { root: $('nav'), arrow: $('navArrow'), dist: $('navDist'), text: $('navText'), info: $('navInfo'), sheet: $('navSheet') };
+
+  const s = {
+    path: null, along: 0, offCount: 0, pos: null, heading: 0, busy: false,
+    announced: new Map(), driven: new Set(), extraWalk: 0, mode: 'loop', stopped: false,
+    muted: readMuted(), watchId: null, simTimer: null, wakeLock: null, loop: ctx.loop, graph: ctx.graph,
+  };
+
+  document.body.classList.add('navigating');
+  el.root.hidden = false;
+  el.sheet.hidden = true;
+  $('navMute').textContent = s.muted ? '🔇' : '🔊';
+
+  const puckEl = document.createElement('div');
+  puckEl.className = 'puck';
+  const puck = new maplibregl.Marker({ element: puckEl, rotationAlignment: 'map', pitchAlignment: 'map' });
+
+  // ---------- Kartenebenen
+  if (!map.getSource('nav-approach')) {
+    map.addSource('nav-approach', { type: 'geojson', data: emptyFc() });
+    map.addLayer({ id: 'nav-approach-casing', type: 'line', source: 'nav-approach', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 11 } }, 'route-casing');
+    map.addLayer({ id: 'nav-approach', type: 'line', source: 'nav-approach', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#64748b', 'line-width': 6 } }, 'route-casing');
+  }
+
+  function showPath() {
+    const approach = s.path.ranges.filter(r => r.kind !== 'loop');
+    const feats = approach.map(r => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: slice(r.from, r.to) }, properties: {} }));
+    map.getSource('nav-approach').setData({ type: 'FeatureCollection', features: feats });
+    const lr = s.path.ranges.find(r => r.kind === 'loop');
+    map.getSource('route').setData(lr ? { type: 'Feature', geometry: { type: 'LineString', coordinates: slice(lr.from, lr.to) }, properties: {} } : emptyFc());
+  }
+  function slice(from, to) {
+    const { coords, cum } = s.path;
+    return coords.filter((_, i) => cum[i] >= from - 0.5 && cum[i] <= to + 0.5);
+  }
+
+  // ---------- Route aufbauen
+  async function setRoute(parts, mode) {
+    s.path = buildPath(parts, proj);
+    s.along = 0; s.offCount = 0; s.announced.clear(); s.mode = mode;
+    showPath();
+    update();
+  }
+
+  async function buildInitial(origin) {
+    const loopP = loopPart(s.graph, s.loop.route);
+    const parts = [];
+    const start = loopP.coords[0];
+    if (origin && haversine(origin.lon, origin.lat, start[0], start[1]) > 60) {
+      status('Berechne Anfahrt …');
+      try {
+        const a = await osrmRoute(origin, { lon: start[0], lat: start[1] });
+        parts.push({ kind: 'approach', coords: a.coords, maneuvers: a.maneuvers });
+      } catch {
+        status('Anfahrt nicht verfügbar – fahre zum grünen Startpunkt');
+      }
+    }
+    parts.push({ kind: 'loop', coords: loopP.coords, maneuvers: loopP.maneuvers, segs: s.loop.route.map(eid => s.graph.edges[eid].seg) });
+    await setRoute(parts, 'loop');
+    speak(parts[0].kind === 'approach' ? 'Navigation gestartet. Ich führe dich zur Suchrunde.' : 'Suchrunde gestartet. Augen offen für freie Plätze.');
+  }
+
+  // ---------- Position verarbeiten
+  function onPosition(pos, headingHint) {
+    if (s.stopped || !s.path) return;
+    const prev = s.pos;
+    s.pos = pos;
+    const [px, py] = proj.toXY(pos.lon, pos.lat);
+    // auf die Route projizieren, nur nach vorne (mit etwas Toleranz)
+    const { xy, cum } = s.path;
+    let best = { d: Infinity, along: s.along };
+    for (let k = 1; k < xy.length; k++) {
+      if (cum[k] < s.along - 40) continue;
+      if (cum[k - 1] > s.along + 400) break;
+      const r = pointSegDist(px, py, xy[k - 1][0], xy[k - 1][1], xy[k][0], xy[k][1]);
+      if (r.d < best.d) best = { d: r.d, along: cum[k - 1] + r.t * (cum[k] - cum[k - 1]) };
+    }
+    if (best.d > OFF_ROUTE_M) {
+      s.offCount++;
+      if (s.offCount >= OFF_ROUTE_FIXES) reroute();
+    } else {
+      s.offCount = 0;
+      s.along = Math.max(s.along, best.along);
+    }
+    // gefahrene Abschnitte merken (für die erweiterte Runde)
+    for (const r of s.path.ranges) if (r.kind === 'loop' && r.segs && s.along > r.from) markDriven(r);
+    // Richtung
+    if (headingHint != null && !Number.isNaN(headingHint)) s.heading = headingHint;
+    else if (prev && haversine(prev.lon, prev.lat, pos.lon, pos.lat) > 3) s.heading = bearing([prev.lon, prev.lat], [pos.lon, pos.lat]);
+    puck.setLngLat([pos.lon, pos.lat]).setRotation(s.heading).addTo(map);
+    map.easeTo({ center: [pos.lon, pos.lat], bearing: s.heading, zoom: 17, pitch: 50, duration: 900, padding: { top: 120, bottom: 260, left: 0, right: 0 } });
+    update();
+  }
+
+  function markDriven(range) {
+    // grob: alle Segmente der Runde, deren Anteil schon passiert ist
+    const n = range.segs.length;
+    const frac = Math.min(1, (s.along - range.from) / Math.max(1, range.to - range.from));
+    for (let i = 0; i < Math.floor(frac * n); i++) s.driven.add(range.segs[i]);
+  }
+
+  function update() {
+    if (!s.path) return;
+    const next = s.path.maneuvers.find(m => m.at > s.along + 8);
+    const remaining = s.path.total - s.along;
+    if (!next || remaining < 15) { arrived(); return; }
+    const d = next.at - s.along;
+    el.arrow.textContent = next.icon;
+    el.dist.textContent = fmtNav(d);
+    el.text.textContent = next.text;
+    const kind = s.path.ranges.find(r => s.along >= r.from - 1 && s.along <= r.to + 1)?.kind || s.mode;
+    el.info.textContent = kind === 'approach' ? `Anfahrt · noch ${fmtNav(s.path.ranges[0].to - s.along)} bis zur Suchrunde`
+      : kind === 'garage' ? `Zum Parkhaus ${ctx.planB?.name || ''} · noch ${fmtNav(remaining)}`
+      : `Suchrunde · noch ${fmtNav(remaining)}`;
+    // Ansagen
+    const key = `${next.at}`;
+    const done = s.announced.get(key) || 0;
+    if (!next.silent) {
+      if (done < 1 && d <= ANNOUNCE_FAR && d > ANNOUNCE_NOW + 20) { speak(`In ${roundSpeak(d)} Metern ${lowerFirst(next.text)}`); s.announced.set(key, 1); }
+      else if (done < 2 && d <= ANNOUNCE_NOW) { speak(next.end ? next.text : `Jetzt ${lowerFirst(next.text)}`); s.announced.set(key, 2); }
+    }
+  }
+
+  async function reroute() {
+    if (s.busy || !s.pos) return;
+    s.busy = true; s.offCount = 0;
+    try {
+      const kind = s.path.ranges.find(r => s.along >= r.from - 1 && s.along <= r.to + 1)?.kind;
+      if (kind === 'loop') {
+        speak('Neue Suchrunde wird berechnet');
+        const r = await ctx.replanLoop(s.pos, { extraWalk: s.extraWalk, exclude: s.driven });
+        if (r?.loop?.route.length) { s.loop = r.loop; s.graph = r.graph; await buildFromLoop(); }
+      } else {
+        const target = s.mode === 'garage' ? ctx.planB : (() => { const lr = s.path.ranges.find(x => x.kind === 'loop'); const c = lr && slice(lr.from, lr.to)[0]; return c && { lon: c[0], lat: c[1] }; })();
+        if (target) {
+          speak('Route wird neu berechnet');
+          const a = await osrmRoute(s.pos, target);
+          const parts = [{ kind: s.mode === 'garage' ? 'garage' : 'approach', coords: a.coords, maneuvers: a.maneuvers }];
+          if (s.mode !== 'garage') {
+            const lp = loopPart(s.graph, s.loop.route);
+            parts.push({ kind: 'loop', coords: lp.coords, maneuvers: lp.maneuvers, segs: s.loop.route.map(eid => s.graph.edges[eid].seg) });
+          }
+          await setRoute(parts, s.mode);
+        }
+      }
+    } catch { /* bei Fehler auf der alten Route bleiben */ }
+    s.busy = false;
+  }
+
+  async function buildFromLoop() {
+    const lp = loopPart(s.graph, s.loop.route);
+    await setRoute([{ kind: 'loop', coords: lp.coords, maneuvers: lp.maneuvers, segs: s.loop.route.map(eid => s.graph.edges[eid].seg) }], 'loop');
+  }
+
+  // ---------- Ende der Route
+  function arrived() {
+    if (!el.sheet.hidden) return;
+    if (s.mode === 'garage') {
+      speak(`Du bist beim Parkhaus ${ctx.planB?.name || ''}`);
+      showSheet(`🅿️ Parkhaus ${esc(ctx.planB?.name || '')} erreicht`, `<button class="btn primary big" data-act="parked">Parkiert ✓</button><button class="btn" data-act="stop">Beenden</button>`);
+      return;
+    }
+    speak('Suchrunde beendet. Kein Platz gefunden? Wähle erweiterte Runde oder Parkhaus.');
+    showSheet('Runde fertig – kein Platz gefunden?', `
+      <button class="btn primary big" data-act="extend">🔄 Erweiterte Runde</button>
+      ${ctx.planB ? `<button class="btn big" data-act="planB">🅿️ Plan B: ${esc(ctx.planB.name)}${ctx.planB.live?.free != null ? ` (${ctx.planB.live.free} frei)` : ''}</button>` : ''}
+      <button class="btn" data-act="parked">Doch parkiert ✓</button>`);
+  }
+
+  function showSheet(title, buttons) {
+    el.sheet.innerHTML = `<h3>${title}</h3><div class="nav-sheet-actions">${buttons}</div>`;
+    el.sheet.hidden = false;
+  }
+
+  async function extend() {
+    el.sheet.hidden = true;
+    s.extraWalk += 150;
+    status('Berechne erweiterte Runde …');
+    try {
+      const r = await ctx.replanLoop(s.pos || lastCoord(), { extraWalk: s.extraWalk, exclude: s.driven });
+      if (!r?.loop?.route.length) throw new Error('keine weiteren Strassen');
+      s.loop = r.loop; s.graph = r.graph;
+      await buildFromLoop();
+      speak(`Erweiterte Runde mit ${r.loop.spotsPassed} weiteren Plätzen.`);
+      status(`Erweiterte Runde: +${r.loop.spotsPassed} Plätze, Fussweg bis ${fmtNav(r.loop.maxWalk)}`, 4000);
+    } catch {
+      status('Keine weiteren passenden Strassen in der Nähe – nimm das Parkhaus', 5000);
+      if (ctx.planB) goPlanB();
+    }
+  }
+
+  async function goPlanB() {
+    el.sheet.hidden = true;
+    if (!ctx.planB) return;
+    status('Berechne Weg zum Parkhaus …');
+    try {
+      const from = s.pos || lastCoord();
+      const a = await osrmRoute(from, ctx.planB);
+      await setRoute([{ kind: 'garage', coords: a.coords, maneuvers: a.maneuvers }], 'garage');
+      speak(`Plan B. Ich führe dich zum Parkhaus ${ctx.planB.name}.`);
+      status(null);
+    } catch {
+      status('Routing nicht erreichbar – Google Maps öffnen', 4000);
+      window.open(`https://www.google.com/maps/dir/?api=1&destination=${ctx.planB.lat},${ctx.planB.lon}&travelmode=driving`, '_blank');
+    }
+  }
+
+  function parked() {
+    const pos = s.pos || lastCoord();
+    const walk = Math.round(haversine(pos.lon, pos.lat, dest.lon, dest.lat) * 1.25);
+    const spot = s.mode === 'garage' ? null : ctx.spotAt?.(pos);
+    let hint = '';
+    if (spot?.cat === 0) hint = `<p class="nav-hint">🔵 Blaue Zone: Parkscheibe einstellen! Max. ${spot.dauer || 60} min.</p>`;
+    else if (spot?.cat === 2) hint = '<p class="nav-hint">🟠 Gebührenpflichtig: an der Parkuhr oder per App bezahlen.</p>';
+    else if (spot?.cat === 1) hint = `<p class="nav-hint">🟢 Weiss gratis${spot.dauer ? ` – max. ${fmtDur(spot.dauer)}` : ''}.</p>`;
+    try { localStorage.setItem('parkpro.parked', JSON.stringify({ ...pos, time: Date.now(), dest })); } catch { /* egal */ }
+    speak('Gut parkiert!');
+    showSheet('🎉 Parkiert!', `
+      <p>Zu Fuss zum Ziel: ca. ${walk} m (≈ ${Math.max(1, Math.round(walk / 1.3 / 60))} min)</p>${hint}
+      <a class="btn primary big" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&origin=${pos.lat},${pos.lon}&destination=${dest.lat},${dest.lon}&travelmode=walking">🚶 Fussweg anzeigen</a>
+      <button class="btn" data-act="stop">Fertig</button>`);
+    stopTracking();
+  }
+
+  el.sheet.onclick = (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'extend') extend();
+    else if (act === 'planB') goPlanB();
+    else if (act === 'parked') parked();
+    else if (act === 'stop') stop();
+  };
+  $('navParked').onclick = parked;
+  $('navPlanB').onclick = () => { if (ctx.planB) goPlanB(); else status('Kein Parkhaus verfügbar', 3000); };
+  $('navStop').onclick = stop;
+  $('navMute').onclick = () => {
+    s.muted = !s.muted;
+    $('navMute').textContent = s.muted ? '🔇' : '🔊';
+    try { localStorage.setItem('parkpro.muted', s.muted ? '1' : '0'); } catch { /* egal */ }
+    if (s.muted) speechSynthesis?.cancel();
+  };
+
+  // ---------- GPS / Simulation
+  function startTracking() {
+    if (ctx.simulate) {
+      let along = 0;
+      s.simTimer = setInterval(() => {
+        if (!s.path || !el.sheet.hidden) return;
+        const kind = s.path.ranges.find(r => along >= r.from && along <= r.to)?.kind;
+        along = Math.min(s.path.total, Math.max(along, s.along) + (kind === 'loop' ? 5 : 9) * (ctx.simSpeed || 1)); // m pro Takt (~18 / 32 km/h)
+        const p = pointAt(along);
+        onPosition({ lon: p[0], lat: p[1] }, p[2]);
+      }, 1000);
+      return;
+    }
+    if (!navigator.geolocation) { status('Kein GPS verfügbar', 4000); return; }
+    s.watchId = navigator.geolocation.watchPosition(
+      (p) => onPosition({ lon: p.coords.longitude, lat: p.coords.latitude }, p.coords.speed > 1.5 ? p.coords.heading : null),
+      () => status('GPS-Signal fehlt', 3000),
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
+  }
+  function stopTracking() {
+    if (s.watchId != null) navigator.geolocation.clearWatch(s.watchId);
+    clearInterval(s.simTimer);
+    s.watchId = null; s.simTimer = null;
+  }
+  function pointAt(along) {
+    const { coords, cum } = s.path;
+    let k = cum.findIndex(c => c >= along);
+    if (k <= 0) k = 1;
+    const t = (along - cum[k - 1]) / Math.max(0.01, cum[k] - cum[k - 1]);
+    const a = coords[k - 1], b = coords[k];
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, bearing(a, b)];
+  }
+  const lastCoord = () => { const c = s.path?.coords?.[0] || [dest.lon, dest.lat]; return { lon: c[0], lat: c[1] }; };
+
+  // ---------- Bildschirm an lassen
+  async function keepAwake() {
+    try { s.wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* nicht unterstützt */ }
+  }
+  const onVisible = () => { if (document.visibilityState === 'visible' && !s.stopped) keepAwake(); };
+  document.addEventListener('visibilitychange', onVisible);
+
+  // ---------- Sprache
+  function speak(text) {
+    if (s.muted || !('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'de-CH';
+    const v = speechSynthesis.getVoices().find(x => x.lang?.startsWith('de'));
+    if (v) u.voice = v;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  }
+
+  function stop() {
+    s.stopped = true;
+    stopTracking();
+    try { s.wakeLock?.release(); } catch { /* egal */ }
+    document.removeEventListener('visibilitychange', onVisible);
+    speechSynthesis?.cancel();
+    puck.remove();
+    map.getSource('nav-approach')?.setData(emptyFc());
+    el.root.hidden = true;
+    document.body.classList.remove('navigating');
+    map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+    ctx.onExit?.();
+  }
+
+  function status(msg, ms) { ctx.status?.(msg, ms); }
+
+  // ---------- Los
+  (async () => {
+    keepAwake();
+    let origin = null;
+    if (ctx.simulate) {
+      origin = ctx.simOrigin || null;
+    } else {
+      status('Bestimme Standort …');
+      origin = await new Promise(res => navigator.geolocation
+        ? navigator.geolocation.getCurrentPosition(p => res({ lon: p.coords.longitude, lat: p.coords.latitude }), () => res(null), { enableHighAccuracy: true, timeout: 10000 })
+        : res(null));
+      if (!origin) status('Kein Standort – starte direkt mit der Suchrunde', 3000);
+    }
+    await buildInitial(origin);
+    status(null);
+    const first = s.path.coords[0];
+    onPosition(origin || { lon: first[0], lat: first[1] });
+    startTracking();
+  })();
+
+  return { stop };
+}
+
+// ------------------------------------------------------------------ Helfer
+function emptyFc() { return { type: 'FeatureCollection', features: [] }; }
+function fmtNav(m) { return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : m >= 200 ? `${Math.round(m / 50) * 50} m` : `${Math.max(0, Math.round(m / 10) * 10)} m`; }
+function roundSpeak(m) { return m >= 100 ? Math.round(m / 50) * 50 : Math.round(m / 10) * 10; }
+function lowerFirst(s) { return s.charAt(0).toLowerCase() + s.slice(1); }
+function fmtDur(min) { return min >= 60 ? `${min / 60} h` : `${min} min`; }
+function readMuted() { try { return localStorage.getItem('parkpro.muted') === '1'; } catch { return false; } }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
