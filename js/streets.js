@@ -46,6 +46,7 @@ function onewayDir(tags) {
  */
 export async function loadStreetGraph(lon, lat, radiusM) {
   const bb = bboxAround(lon, lat, radiusM);
+  await overridesReady;
   let elements;
   try {
     elements = await localStreets(bb);
@@ -102,6 +103,10 @@ async function localStreets(bb) {
   }
   return elements;
 }
+
+// Korrekturen (z.B. neue Abbiegeverbote durch Velorouten), einmal geladen
+let overrideBans = [];
+const overridesReady = fetch('data/overrides.json').then(r => (r.ok ? r.json() : {})).then(o => { overrideBans = o.turnBans || []; }).catch(() => {});
 
 export function buildGraph(elements, lon0, lat0) {
   const proj = makeProjection(lon0, lat0);
@@ -173,9 +178,18 @@ export function buildGraph(elements, lon0, lat0) {
     if (!turnRules.has(v)) turnRules.set(v, []);
     turnRules.get(v).push(r);
   }
+  // Zusätzliche Abbiegeverbote aus data/overrides.json (nach Strassennamen, an jeder Kreuzung der beiden Strassen)
+  const extraBans = new Set();
+  for (const ban of overrideBans) {
+    for (const e1 of edges) {
+      if (segs[e1.seg].name !== ban.from) continue;
+      for (const e2 of out[e1.to]) if (segs[edges[e2].seg].name === ban.to) extraBans.add(`${e1.id},${e2}`);
+    }
+  }
   /** Darf man von Kante e1 (endet an der Kreuzung) in Kante e2 abbiegen? */
   const turnAllowed = (e1, e2) => {
     if (e1 < 0) return true;
+    if (extraBans.size && extraBans.has(`${e1},${e2}`)) return false;
     const rules = turnRules.get(edges[e1].to);
     if (!rules) return true;
     const from = segs[edges[e1].seg].way, to = segs[edges[e2].seg].way;
@@ -187,7 +201,7 @@ export function buildGraph(elements, lon0, lat0) {
     }
     return onlyTo === null || onlyTo === to;
   };
-  return { nodes, segs, edges, out, proj, turnAllowed, turnRuleCount: restrictions.length };
+  return { nodes, segs, edges, out, proj, turnAllowed, turnRuleCount: restrictions.length, extraBanCount: extraBans.size };
 }
 
 /**

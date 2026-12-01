@@ -9,11 +9,15 @@ export const CATEGORIES = [
   { id: 4, key: 'ev',       label: 'Elektro',             color: '#0d9488' },
 ];
 
+/** Datum der Parkplatzdaten (z.B. "2026-12-01"). */
+export let parkingStand = null;
+
 /** Alle Strassenparkplätze als Liste {lon, lat, cat, dauer} (dauer in Minuten, 0 = unbekannt/unbegrenzt). */
 export async function loadParking() {
   const res = await fetch('data/parking.json');
   if (!res.ok) throw new Error('Parkplatzdaten konnten nicht geladen werden');
-  const { p } = await res.json();
+  const { p, stand } = await res.json();
+  parkingStand = stand || null;
   const spots = new Array(p.length / 4);
   for (let i = 0, j = 0; i < p.length; i += 4, j++) {
     spots[j] = { id: j, lon: p[i], lat: p[i + 1], cat: p[i + 2], dauer: p[i + 3] };

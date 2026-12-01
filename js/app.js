@@ -1,4 +1,4 @@
-import { CATEGORIES, loadParking, loadGarages, loadGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin } from './data.js';
+import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin } from './data.js';
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
@@ -498,7 +498,7 @@ function renderResult() {
     if (!r.planB) html += `<div class="plan"><p class="meta">Kein freies Parkhaus in Gehdistanz gefunden.</p></div>`;
   }
 
-  html += `<p class="note">Annahme Parkdruck: ${esc(pressureTxt)}. Die Chance ist geschätzt – live-Daten zur Belegung von Strassenparkplätzen gibt es (noch) nicht. Berechnet in ${Math.round(r.ms)} ms.</p>`;
+  html += `<p class="note">Parkplätze: Stand ${parkingStand ? new Date(parkingStand).toLocaleDateString('de-CH') : 'unbekannt'} (Stadt Zürich, DAV). Annahme Parkdruck: ${esc(pressureTxt)}. Die Chance ist geschätzt – live-Daten zur Belegung von Strassenparkplätzen gibt es (noch) nicht. Berechnet in ${Math.round(r.ms)} ms.</p>`;
   $('results').innerHTML = html;
 }
 
@@ -521,6 +521,8 @@ let nav = null;
 function startNav(simulate) {
   const r = state.result;
   if (!r?.loop?.route.length) return;
+  // iOS erlaubt Sprachausgabe nur, wenn sie direkt durch einen Tipp gestartet wird -> hier freischalten
+  try { speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch { /* keine Sprachausgabe */ }
   nav?.stop();
   nav = startNavigation({
     map, dest: state.dest, loop: r.loop, graph: state.graph, planB: r.planB, simulate,

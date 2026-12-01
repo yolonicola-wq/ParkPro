@@ -165,6 +165,14 @@ export function startNavigation(ctx) {
   el.root.hidden = false;
   el.sheet.hidden = true;
   $('navMute').textContent = s.muted ? '🔇' : '🔊';
+  // Testfahrt: Tempo auf dem Handy umschaltbar (1× / 4× / 8×)
+  s.simSpeed = ctx.simSpeed || 1;
+  $('navSim').hidden = !ctx.simulate;
+  $('navSim').textContent = `⏩${s.simSpeed}×`;
+  $('navSim').onclick = () => {
+    s.simSpeed = s.simSpeed === 1 ? 4 : s.simSpeed === 4 ? 8 : 1;
+    $('navSim').textContent = `⏩${s.simSpeed}×`;
+  };
 
   const puckEl = document.createElement('div');
   puckEl.className = 'puck';
@@ -401,7 +409,7 @@ export function startNavigation(ctx) {
       s.simTimer = setInterval(() => {
         if (!s.path || !el.sheet.hidden) return;
         const kind = s.path.ranges.find(r => along >= r.from && along <= r.to)?.kind;
-        along = Math.min(s.path.total, Math.max(along, s.along) + (kind === 'loop' ? 5 : 9) * (ctx.simSpeed || 1)); // m pro Takt (~18 / 32 km/h)
+        along = Math.min(s.path.total, Math.max(along, s.along) + (kind === 'loop' ? 5 : 9) * s.simSpeed); // m pro Takt (~18 / 32 km/h)
         const p = pointAt(along);
         onPosition({ lon: p[0], lat: p[1] }, p[2]);
       }, 1000);

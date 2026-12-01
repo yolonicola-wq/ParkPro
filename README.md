@@ -47,7 +47,8 @@ Online geht es ohne Server, z.B. mit GitHub Pages: einfach alle Dateien ins Repo
 
 | Datei | Quelle | Aktualisieren |
 |---|---|---|
-| `data/parking.json` | [Stadt Zürich OGD – Strassenparkplätze](https://data.stadt-zuerich.ch) | `tools\build-data.ps1 -Download` |
+| `data/parking.json` | Stadt Zürich, Dienstabteilung Verkehr – öffentlich zugängliche Parkplätze (WFS `oeffentlich_zugaengliche_Parkplaetze_DAV`, täglich nachgeführt; Längsparkierung → 1 Platz pro 5 m) | `tools\build-data.ps1 -Download` |
+| `data/overrides.json` | Korrekturen mit Quelle, die noch nicht in OSM stehen (z.B. Abbiegeverbote Velovorzugsroute Flössergasse, 2026) | von Hand |
 | `data/garages.json` | Stadt Zürich OGD – Parkhäuser | `tools\build-data.ps1 -Download` |
 | `data/streets.json` | © OpenStreetMap (ODbL) via Overpass | `tools\build-streets.ps1 -Download` |
 | `data/garage-heights.json` | OSM `maxheight` | `tools\build-streets.ps1 -Download` |
