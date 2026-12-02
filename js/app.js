@@ -128,7 +128,7 @@ map.on('style.load', () => {
 
   const catColor = ['match', ['get', 'cat'], ...CATEGORIES.flatMap(c => [c.id, c.color]), '#888'];
   map.addLayer({
-    id: 'spots', type: 'circle', source: 'spots', minzoom: 13.5,
+    id: 'spots', type: 'circle', source: 'spots', minzoom: 13,
     paint: {
       'circle-color': catColor, 'circle-opacity': 0.35,
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 1.5, 18, 5],
@@ -183,21 +183,94 @@ map.on('style.load', () => {
     },
     paint: { 'text-color': '#ffffff' },
   });
+  applySpotStyle();
   markMapReady();
 });
 
-map.on('click', 'garages', (e) => {
-  const p = e.features[0].properties;
-  new maplibregl.Popup({ offset: 12 }).setLngLat(e.lngLat)
-    .setHTML(`<b>${esc(p.name)}</b><br>${esc(p.info)}`).addTo(map);
-  e.preventDefault();
+/** Ohne Route: Parkplätze deutlich zeigen (Karte erkunden). Mit Route: zurücknehmen, die Runde steht im Vordergrund. */
+function applySpotStyle() {
+  if (!map.getLayer('spots')) return;
+  const browsing = !state.result;
+  map.setPaintProperty('spots', 'circle-opacity', browsing ? 0.85 : 0.35);
+  map.setPaintProperty('spots', 'circle-radius', browsing
+    ? ['interpolate', ['linear'], ['zoom'], 13, 1.5, 15, 3, 18, 7]
+    : ['interpolate', ['linear'], ['zoom'], 14, 1.5, 18, 5]);
+  map.setPaintProperty('spots', 'circle-stroke-width', browsing ? ['interpolate', ['linear'], ['zoom'], 15, 0, 17, 1] : 0);
+  map.setPaintProperty('spots', 'circle-stroke-color', '#ffffff');
+}
+
+// ---------------------------------------------------------------- Karte erkunden
+// Tippen plant NICHT sofort: Parkplatz/Parkhaus -> Info-Blase; leere Stelle -> Markierung mit "Hierhin fahren".
+// Ist eine Blase offen, schliesst ein Tippen daneben nur die Blase.
+let popup = null;
+function closePopup() { popup?.remove(); popup = null; }
+function openPopup(lngLat, html, target) {
+  closePopup();
+  popup = new maplibregl.Popup({ offset: 14, closeButton: false, maxWidth: '280px', className: 'pp-popup' })
+    .setLngLat(lngLat).setHTML(html).addTo(map);
+  const el = popup.getElement();
+  el.querySelector('[data-act="go"]')?.addEventListener('click', () => {
+    closePopup();
+    setDestination(target);
+  });
+  popup.on('close', () => { if (popup?.getElement() === el) popup = null; });
+}
+const goBtn = `<button class="btn primary pp-go" data-act="go">${icon('navigate', 16)} Hierhin fahren</button>`;
+
+function spotText(cat, dauer) {
+  const c = CATEGORIES.find(x => x.id === cat);
+  const max = dauer ? (dauer >= 60 ? `max. ${dauer % 60 ? (dauer / 60).toFixed(1) : dauer / 60} h` : `max. ${dauer} min`) : null;
+  const how = cat === 0 ? 'mit Parkscheibe (Anwohner mit Parkkarte unbegrenzt)'
+    : cat === 2 ? 'gebührenpflichtig (Parkuhr oder App)'
+    : cat === 1 ? 'gratis'
+    : cat === 3 ? 'nur mit Behindertenausweis' : cat === 4 ? 'nur für Elektroautos beim Laden' : '';
+  return { title: c?.label || 'Parkplatz', detail: [max, how].filter(Boolean).join(' · '), color: c?.color || '#888' };
+}
+
+async function reverseLabel(lon, lat) {
+  try {
+    const res = await fetch(`https://photon.komoot.io/reverse?lang=de&lon=${lon}&lat=${lat}`, { signal: AbortSignal.timeout(4000) });
+    const p = (await res.json()).features?.[0]?.properties;
+    if (!p) return null;
+    return [p.name && p.osm_key !== 'highway' ? p.name : null, [p.street, p.housenumber].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null;
+  } catch { return null; }
+}
+
+map.on('click', async (e) => {
+  if (nav) return;
+  const pad = 14; // Fingerbreite
+  const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
+  const layers = ['garages', 'routeSpots', 'spots'].filter(l => map.getLayer(l));
+  const hit = map.queryRenderedFeatures(box, { layers })[0];
+  if (hit?.layer.id === 'garages') {
+    const p = hit.properties;
+    const [lon, lat] = hit.geometry.coordinates;
+    openPopup([lon, lat], `<div class="pp"><b><span class="pbadge" aria-hidden="true">P</span> ${esc(p.name)}</b><p>${esc(p.info)}</p>${goBtn}</div>`,
+      { lon, lat, label: `Parkhaus ${p.name}` });
+    return;
+  }
+  if (hit) {
+    const [lon, lat] = hit.geometry.coordinates;
+    const t = spotText(+hit.properties.cat, +hit.properties.dauer || 0);
+    openPopup([lon, lat], `<div class="pp"><b><span class="dot" style="--c:${t.color}"></span>${esc(t.title)}</b><p>${esc(t.detail)}</p>${goBtn}</div>`,
+      { lon, lat, label: `${t.title}-Parkplatz` });
+    return;
+  }
+  if (popup) { closePopup(); return; } // erst Blase schliessen, nicht gleich neue Markierung
+  const lngLat = e.lngLat;
+  const target = { lon: lngLat.lng, lat: lngLat.lat, label: 'Punkt auf der Karte' };
+  openPopup(lngLat, `<div class="pp"><b>${icon('pin', 16)} <span class="pp-addr">Gewählter Punkt</span></b>${goBtn}</div>`, target);
+  const mine = popup;
+  const addr = await reverseLabel(lngLat.lng, lngLat.lat);
+  if (addr && popup === mine) {
+    popup.getElement().querySelector('.pp-addr').textContent = addr;
+    target.label = addr;
+  }
 });
-map.on('mouseenter', 'garages', () => { map.getCanvas().style.cursor = 'pointer'; });
-map.on('mouseleave', 'garages', () => { map.getCanvas().style.cursor = ''; });
-map.on('click', (e) => {
-  if (e.defaultPrevented || nav) return;
-  setDestination({ lon: e.lngLat.lng, lat: e.lngLat.lat, label: 'Punkt auf der Karte' });
-});
+for (const l of ['garages', 'spots', 'routeSpots']) {
+  map.on('mouseenter', l, () => { map.getCanvas().style.cursor = 'pointer'; });
+  map.on('mouseleave', l, () => { map.getCanvas().style.cursor = ''; });
+}
 
 // ---------------------------------------------------------------- Daten laden
 const dataReady = (async () => {
@@ -223,7 +296,7 @@ const dataReady = (async () => {
 Promise.all([dataReady, mapReady]).then(() => {
   setData('spots', {
     type: 'FeatureCollection',
-    features: state.spots.map(s => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat } })),
+    features: state.spots.map(s => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat, dauer: s.dauer } })),
   });
   renderGarages();
 });
@@ -320,6 +393,9 @@ $('destInput').addEventListener('input', () => {
   }, 220);
 });
 
+// Das ✕ im Suchfeld leert es (Ereignis "search") – dann auch die Route verwerfen, wie in Apple Maps
+$('destInput').addEventListener('search', () => { if (!$('destInput').value && state.dest) clearDestination(); });
+
 $('destInput').addEventListener('keydown', (e) => {
   if (!search.hits.length) return;
   if (e.key === 'ArrowDown') { search.active = (search.active + 1) % search.hits.length; renderSuggestions(); e.preventDefault(); }
@@ -367,6 +443,19 @@ function pickHit(h) {
 }
 
 // ---------------------------------------------------------------- Planung
+/** Ziel und Route verwerfen – zurück zum Erkunden der Karte. */
+function clearDestination() {
+  planSeq++; // laufende Planung verwerfen
+  state.dest = null; state.result = null; state.origin = null;
+  destMarker.remove(); startMarker.remove(); closePopup();
+  for (const s of ['route', 'routeSpots', 'walk', 'nav-approach']) setData(s, empty);
+  renderGarages();
+  applySpotStyle();
+  $('destInput').value = '';
+  $('results').innerHTML = `<p class="hint">Tippe auf einen Parkplatz für Details oder gib ein Ziel ein. Auf eine freie Stelle tippen setzt eine Markierung – erst „Hierhin fahren“ plant die Route.</p>`;
+  setSheet(0);
+}
+
 async function setDestination(dest) {
   state.dest = dest;
   destMarker.setLngLat([dest.lon, dest.lat]).addTo(map);
@@ -536,7 +625,7 @@ function renderResult() {
       const seg = state.graph.segs[state.graph.edges[eid].seg];
       if (!seg.val || seen.has(seg.id)) continue;
       seen.add(seg.id);
-      for (const s of seg.val.spots) feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat } });
+      for (const s of seg.val.spots) feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat, dauer: s.dauer } });
     }
     setData('routeSpots', { type: 'FeatureCollection', features: feats });
     const st = state.graph.nodes[loop.start];
@@ -549,7 +638,9 @@ function renderResult() {
   renderGarages();
 
   const pressureTxt = opts.pressureAuto ? `${opts.pressure} (automatisch nach Tageszeit)` : opts.pressure;
-  let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span></h2>`;
+  applySpotStyle();
+  let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span>
+    <button class="icon-btn" data-act="clear" aria-label="Ziel entfernen, zurück zur Karte">${icon('x', 18)}</button></h2>`;
 
   // Plan A
   if (!opts.cats.length) {
@@ -625,7 +716,7 @@ function fitToResult() {
   if (r.planB && haversine(r.planB.lon, r.planB.lat, state.dest.lon, state.dest.lat) < 1500) b.extend([r.planB.lon, r.planB.lat]);
   const wide = window.innerWidth >= 820;
   map.fitBounds(b, {
-    padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 80, bottom: Math.min($('panel').offsetHeight, window.innerHeight * 0.6) + 16, left: 24, right: 24 },
+    padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 140, bottom: Math.min($('panel').offsetHeight, window.innerHeight * 0.6) + 16, left: 24, right: 24 },
     maxZoom: 17, duration: reduceMotion.matches ? 0 : 800,
   });
 }
@@ -683,6 +774,7 @@ function spotAt(pos) {
 
 $('results').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'clear') clearDestination();
   if (act === 'nav') startNav(false);
   if (act === 'sim') startNav(true);
 });

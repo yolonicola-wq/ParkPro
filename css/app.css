@@ -235,7 +235,29 @@ input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 
 
 /* ---------- Ergebnisse ---------- */
 .dest-title { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 1.06rem; margin: 0 0 10px; }
-.dest-title .ic { color: var(--bad); }
+.dest-title > .ic { color: var(--bad); }
+.dest-title > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon-btn {
+  flex: none; width: var(--tap); height: var(--tap); margin: -6px -8px -6px 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer;
+}
+.icon-btn .ic { width: 30px; height: 30px; padding: 6px; border-radius: 50%; background: var(--bg-soft); }
+
+/* Info-Blasen auf der Karte */
+.pp-popup .maplibregl-popup-content {
+  background: var(--bg); color: var(--fg); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); font: inherit;
+}
+.pp-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.pp-popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.pp-popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip { border-top-color: var(--bg); }
+.pp-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.pp-popup.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.pp-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip { border-bottom-color: var(--bg); }
+.pp-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: var(--bg); }
+.pp-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: var(--bg); }
+.pp b { display: flex; align-items: center; gap: 6px; font-size: 1rem; }
+.pp p { margin: 4px 0 0; font-size: .88rem; color: var(--muted); }
+.pp .pp-go { width: 100%; margin-top: 10px; }
 .plan {
   border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px;
 }

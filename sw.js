@@ -1,5 +1,5 @@
 ﻿// Minimaler Service Worker: App-Dateien offline verfügbar, Daten zuerst aus dem Netz.
-const CACHE = 'parkpro-v6';
+const CACHE = 'parkpro-v7';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/data.js', 'js/geo.js', 'js/planner.js', 'js/streets.js', 'js/nav.js', 'js/icons.js', 'icons/icon-180.png', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
