@@ -114,7 +114,10 @@ let currentStyle = styleKey();
 
 const map = new maplibregl.Map({
   container: 'map', style: STYLES[currentStyle], center: [ZURICH.lon, ZURICH.lat], zoom: 13, maxZoom: 20,
-  attributionControl: { compact: true },
+  attributionControl: {
+    compact: true,
+    customAttribution: 'Parkplätze: <a href="https://www.stadt-zuerich.ch/geodaten/" target="_blank" rel="noopener">Stadt Zürich</a> · Live: <a href="https://www.pls-zh.ch" target="_blank" rel="noopener">PLS Zürich</a>',
+  },
 });
 function applyMapStyle() {
   const want = styleKey();
@@ -318,8 +321,9 @@ function keepPopupVisible(el) {
   {
     const r = el.getBoundingClientRect();
     const top = (document.querySelector('.quick')?.getBoundingClientRect().bottom || 0) + 8;
-    const bottom = window.innerWidth < 820 ? $('panel').getBoundingClientRect().top - 8 : window.innerHeight - 8;
-    const left = window.innerWidth >= 820 ? $('panel').getBoundingClientRect().right + 8 : 8;
+    const panelOpen = !$('panel').classList.contains('is-empty');
+    const bottom = window.innerWidth < 820 && panelOpen ? $('panel').getBoundingClientRect().top - 8 : window.innerHeight - 40;
+    const left = window.innerWidth >= 820 && panelOpen ? $('panel').getBoundingClientRect().right + 8 : 8;
     const dx = r.left < left ? r.left - left : r.right > window.innerWidth - 8 ? r.right - (window.innerWidth - 8) : 0;
     const dy = r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
     if (dx || dy) map.panBy([dx, dy], { duration: reduceMotion.matches ? 0 : 300 });
@@ -646,8 +650,15 @@ function carCardHtml() {
 
 /** Startansicht ohne Ziel: ggf. "Mein Auto" + Hinweis. */
 function renderHome() {
-  $('results').innerHTML = carCardHtml() +
-    `<p class="hint">Tippe auf einen Parkplatz für Details oder gib ein Ziel ein. Auf eine freie Stelle tippen setzt eine Markierung – erst „Hierhin fahren“ plant die Route.</p>`;
+  const card = carCardHtml();
+  $('results').innerHTML = card;
+  showPanel(!!card); // ohne Ziel und ohne parkiertes Auto: nur die Karte
+}
+
+/** Panel nur zeigen, wenn es etwas zu zeigen gibt (Route, Mein Auto). */
+function showPanel(on) {
+  $('panel').classList.toggle('is-empty', !on);
+  document.body.classList.toggle('panel-open', on);
 }
 
 function downloadReminder() {
@@ -668,6 +679,7 @@ setInterval(() => { if (!state.dest && !nav && !document.hidden && getParked()) 
 async function setDestination(dest) {
   state.dest = dest;
   destMarker.setLngLat([dest.lon, dest.lat]).addTo(map);
+  showPanel(true);
   if (sheet.idx === 0) setSheet(1);
   await plan();
 }
