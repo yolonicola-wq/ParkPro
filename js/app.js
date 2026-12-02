@@ -79,15 +79,105 @@ const STYLE_DARK = 'https://tiles.openfreemap.org/styles/dark';
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const isNight = () => { const h = new Date().getHours(); return h >= 19 || h < 7; };
-const wantedStyle = () => (darkQuery.matches || isNight() ? STYLE_DARK : STYLE);
-let currentStyle = wantedStyle();
+
+// Satellit: Luftbilder von swisstopo (SWISSIMAGE, 10 cm, frei nutzbar) + Strassen- und Ortsnamen aus OpenStreetMap.
+const SAT_STYLE = {
+  version: 8,
+  glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+  sources: {
+    sat: {
+      type: 'raster', tileSize: 256, maxzoom: 20,
+      tiles: ['https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg'],
+      attribution: '<a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">© swisstopo</a>',
+    },
+    omt: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
+  },
+  layers: [
+    { id: 'background', type: 'background', paint: { 'background-color': '#1f2a1f' } },
+    { id: 'sat', type: 'raster', source: 'sat', paint: { 'raster-fade-duration': 150 } },
+    {
+      id: 'road-labels', type: 'symbol', source: 'omt', 'source-layer': 'transportation_name', minzoom: 14,
+      layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': ['interpolate', ['linear'], ['zoom'], 14, 11, 18, 14] },
+      paint: { 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,0.85)', 'text-halo-width': 1.6 },
+    },
+    {
+      id: 'place-labels', type: 'symbol', source: 'omt', 'source-layer': 'place', maxzoom: 15,
+      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 13 },
+      paint: { 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,0.85)', 'text-halo-width': 1.8 },
+    },
+  ],
+};
+let mapType = (() => { try { return localStorage.getItem('parkpro.mapType') || 'map'; } catch { return 'map'; } })();
+const styleKey = () => (mapType === 'sat' ? 'sat' : darkQuery.matches || isNight() ? 'dark' : 'light');
+const STYLES = { light: STYLE, dark: STYLE_DARK, sat: SAT_STYLE };
+let currentStyle = styleKey();
 
 const map = new maplibregl.Map({
-  container: 'map', style: currentStyle, center: [ZURICH.lon, ZURICH.lat], zoom: 13, attributionControl: { compact: true },
+  container: 'map', style: STYLES[currentStyle], center: [ZURICH.lon, ZURICH.lat], zoom: 13, maxZoom: 20,
+  attributionControl: { compact: true },
 });
 function applyMapStyle() {
-  const want = wantedStyle();
-  if (want !== currentStyle) { currentStyle = want; map.setStyle(want); }
+  const want = styleKey();
+  // diff: false – sonst entfernt MapLibre beim Wechsel unsere eigenen Ebenen, ohne "style.load" auszulösen
+  if (want !== currentStyle) { currentStyle = want; map.setStyle(STYLES[want], { diff: false }); }
+}
+
+/**
+ * Die Nacht-Karte von OpenFreeMap ist sehr kontrastarm (Strassen #181818 auf #0c0c0c).
+ * Eigene Palette im Stil der Apple-Karten bei Nacht: blaugrau, Strassen klar sichtbar, Beschriftung hell.
+ */
+function tuneDarkStyle() {
+  const P = (id, prop, v) => { if (map.getLayer(id)) map.setPaintProperty(id, prop, v); };
+  P('background', 'background-color', '#1c2330');
+  P('landuse_residential', 'fill-color', '#212938'); P('landuse_residential', 'fill-opacity', 1);
+  P('landcover_wood', 'fill-color', '#1f3328'); P('landuse_park', 'fill-color', '#22382c');
+  P('water', 'fill-color', '#0f2c47'); P('waterway', 'line-color', '#0f2c47');
+  P('building', 'fill-color', '#2a3343'); P('building', 'fill-outline-color', '#364154');
+  P('highway_path', 'line-color', '#3b4556');
+  P('highway_minor', 'line-color', '#4a5568'); P('highway_minor', 'line-opacity', 1);
+  P('highway_major_casing', 'line-color', '#2b3444');
+  P('highway_major_inner', 'line-color', '#66728a');
+  P('highway_major_subtle', 'line-color', '#66728a');
+  P('highway_motorway_casing', 'line-color', '#3a3326');
+  P('highway_motorway_inner', 'line-color', '#8a7448');
+  P('highway_motorway_subtle', 'line-color', '#8a7448');
+  for (const id of ['railway_transit', 'railway_minor', 'railway']) P(id, 'line-color', '#4b5263');
+  for (const id of ['railway_transit_dashline', 'railway_minor_dashline', 'railway_dashline']) P(id, 'line-color', '#1c2330');
+  for (const id of ['highway_name_other', 'highway_name_motorway']) {
+    P(id, 'text-color', '#d6dbe4'); P(id, 'text-halo-color', '#111827'); P(id, 'text-halo-width', 1.5);
+  }
+  for (const id of ['place_other', 'place_suburb', 'place_village', 'place_town', 'place_city', 'place_city_large']) {
+    P(id, 'text-color', '#eef1f6'); P(id, 'text-halo-color', 'rgba(17,24,39,0.9)'); P(id, 'text-halo-width', 1.6);
+  }
+  P('water_name', 'text-color', '#8fb7dc'); P('water_name', 'text-halo-color', '#0f2c47');
+  P('road_oneway', 'icon-opacity', 0.8); P('road_oneway_opposite', 'icon-opacity', 0.8);
+}
+
+/** Knopf "Karte / Satellit" unter den Zoom-Knöpfen. */
+class MapTypeControl {
+  onAdd() {
+    this.el = document.createElement('div');
+    this.el.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+    this.btn = document.createElement('button');
+    this.btn.type = 'button';
+    this.btn.className = 'maptype-btn';
+    this.btn.addEventListener('click', () => {
+      mapType = mapType === 'sat' ? 'map' : 'sat';
+      try { localStorage.setItem('parkpro.mapType', mapType); } catch { /* egal */ }
+      this.render();
+      applyMapStyle();
+    });
+    this.el.append(this.btn);
+    this.render();
+    return this.el;
+  }
+  render() {
+    const sat = mapType === 'sat';
+    this.btn.innerHTML = icon(sat ? 'map' : 'satellite', 22);
+    this.btn.setAttribute('aria-label', sat ? 'Zur Kartenansicht wechseln' : 'Zur Satellitenansicht wechseln');
+    this.btn.title = sat ? 'Karte' : 'Satellit';
+  }
+  onRemove() { this.el.remove(); }
 }
 darkQuery.addEventListener?.('change', applyMapStyle);
 setInterval(applyMapStyle, 5 * 60 * 1000);
@@ -100,6 +190,7 @@ function setData(name, data) {
 }
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: true }), 'top-right');
+map.addControl(new MapTypeControl(), 'top-right');
 
 const destMarker = new maplibregl.Marker({ color: '#dc2626' });
 const startMarker = new maplibregl.Marker({ color: '#16a34a', scale: 0.8 });
@@ -120,6 +211,7 @@ const mapReady = new Promise(r => { markMapReady = r; });
 
 // Eigene Ebenen – bei jedem Laden eines Kartenstils neu anlegen (auch nach Wechsel hell/dunkel).
 map.on('style.load', () => {
+  if (currentStyle === 'dark') tuneDarkStyle();
   if (!map.hasImage('pp-arrow')) map.addImage('pp-arrow', arrowImage(), { pixelRatio: 2 });
   for (const name of ['walk', 'spots', 'routeSpots', 'garages', 'nav-approach']) {
     if (!map.getSource(name)) map.addSource(name, { type: 'geojson', data: mapData[name] || empty });
@@ -833,7 +925,7 @@ function fitToResult() {
   if (r.planB && haversine(r.planB.lon, r.planB.lat, state.dest.lon, state.dest.lat) < 1500) b.extend([r.planB.lon, r.planB.lat]);
   const wide = window.innerWidth >= 820;
   map.fitBounds(b, {
-    padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 140, bottom: Math.min($('panel').offsetHeight, window.innerHeight * 0.6) + 16, left: 24, right: 24 },
+    padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 140, bottom: Math.min(detents()[sheet.idx], window.innerHeight * 0.6) + 16, left: 24, right: 24 },
     maxZoom: 17, duration: reduceMotion.matches ? 0 : 800,
   });
 }
