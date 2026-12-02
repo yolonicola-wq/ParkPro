@@ -4,6 +4,7 @@ import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure 
 import { circlePolygon, haversine } from './geo.js';
 import { startNavigation } from './nav.js';
 import { icon } from './icons.js';
+import { getParked, clearParked, deadline, fmtClock, icsFor } from './car.js';
 
 const ZURICH = { lon: 8.5417, lat: 47.3769 };
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
@@ -45,7 +46,7 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       cats: readOpts().cats, duration: $('duration').value, maxWalk: $('maxWalk').value,
-      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, pressure: $('pressure').value,
+      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, testMode: $('testMode').checked, pressure: $('pressure').value,
       carHeight: $('carHeight').value, startMode: $('startMode').value,
     }));
   } catch { /* Speicher nicht verfügbar */ }
@@ -58,6 +59,7 @@ function restoreSettings() {
   for (const k of ['duration', 'maxWalk', 'pressure', 'carHeight', 'startMode']) if (s[k] != null) $(k).value = s[k];
   if (s.allowGarage != null) $('allowGarage').checked = s.allowGarage;
   if (s.preferFree != null) $('preferFree').checked = s.preferFree;
+  if (s.testMode != null) $('testMode').checked = s.testMode;
 }
 
 // ---------------------------------------------------------------- Status
@@ -301,7 +303,12 @@ Promise.all([dataReady, mapReady]).then(() => {
   renderGarages();
 });
 
+// Live-Belegung der Parkhäuser: alle 2 min – aber nur, solange die App sichtbar ist (Akku, Datenvolumen).
+const LIVE_EVERY = 2 * 60 * 1000;
+let liveAt = 0;
 async function refreshLive() {
+  if (document.hidden) return;
+  liveAt = Date.now();
   try {
     state.live = await loadLiveOccupancy();
     renderGarages();
@@ -311,7 +318,13 @@ async function refreshLive() {
   }
 }
 refreshLive();
-setInterval(refreshLive, 2 * 60 * 1000);
+setInterval(refreshLive, LIVE_EVERY);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (Date.now() - liveAt > LIVE_EVERY) refreshLive(); // zurück in der App: sofort aktualisieren, falls veraltet
+  applyMapStyle();
+  if (!state.dest && !nav) renderHome(); // Auto-Countdown aktualisieren
+});
 
 // ---------------------------------------------------------------- Suche mit Vorschlägen beim Tippen
 // Adressen (mit Hausnummer): Bund/swisstopo. Orte & Geschäfte (z.B. "Kunsthaus", "HB"): Photon (OpenStreetMap).
@@ -452,9 +465,71 @@ function clearDestination() {
   renderGarages();
   applySpotStyle();
   $('destInput').value = '';
-  $('results').innerHTML = `<p class="hint">Tippe auf einen Parkplatz für Details oder gib ein Ziel ein. Auf eine freie Stelle tippen setzt eine Markierung – erst „Hierhin fahren“ plant die Route.</p>`;
-  setSheet(0);
+  renderHome();
+  setSheet(getParked() ? 1 : 0);
 }
+
+// ---------------------------------------------------------------- Mein Auto
+const carMarker = (() => {
+  const el = document.createElement('div');
+  el.className = 'car-pin';
+  el.innerHTML = icon('car', 18);
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', 'Mein Auto');
+  return new maplibregl.Marker({ element: el });
+})();
+
+function carCardHtml() {
+  const rec = getParked();
+  if (!rec) { carMarker.remove(); return ''; }
+  carMarker.setLngLat([rec.lon, rec.lat]).addTo(map);
+  const dl = deadline(rec);
+  const ago = Math.max(0, Math.round((Date.now() - rec.time) / 60000));
+  const since = `seit ${fmtClock(new Date(rec.time))} (${ago < 60 ? `${ago} min` : `${Math.floor(ago / 60)} h ${ago % 60} min`})`;
+  let status = '';
+  if (dl.until) {
+    const left = Math.round((dl.until - Date.now()) / 60000);
+    status = left > 0
+      ? `<p class="car-left ${left <= 10 ? 'free-full' : left <= 20 ? 'free-low' : 'free-ok'}">noch ${left < 60 ? `${left} min` : `${Math.floor(left / 60)} h ${left % 60} min`} · bis ${fmtClock(dl.until)}</p>`
+      : `<p class="car-left free-full">Parkzeit abgelaufen seit ${-left} min (${fmtClock(dl.until)})</p>`;
+  }
+  const where = rec.garage ? `Parkhaus ${esc(rec.garage)}` : esc(dl.label);
+  const walk = `https://www.google.com/maps/dir/?api=1&destination=${rec.lat},${rec.lon}&travelmode=walking`;
+  const canRemind = dl.until && dl.until - Date.now() > 12 * 60000;
+  return `<div class="plan primary car-card">
+    <header><span class="badge">${icon('car', 14)} Mein Auto</span><h3><span>${where}</span></h3></header>
+    ${status}
+    <p class="meta">Parkiert ${since}${dl.disc ? ` · Parkscheibe auf <b class="price">${fmtClock(dl.disc)}</b>` : ''}</p>
+    ${dl.disc ? '<p class="note">Regeln der Blauen Zone (Mittag bis 14.30, abends bis 9 Uhr) sind berücksichtigt, Feiertage nicht. Signale vor Ort gehen vor.</p>' : ''}
+    <div class="actions">
+      <a class="btn primary" href="${esc(walk)}" target="_blank" rel="noopener">${icon('walk', 18)} Zum Auto</a>
+      ${canRemind ? `<button class="btn" data-act="car-ics">${icon('info', 16)} Erinnerung in Kalender</button>` : ''}
+      <button class="btn" data-act="car-show">${icon('pin', 16)} Auf Karte</button>
+      <button class="btn" data-act="car-done">${icon('check', 16)} Auto abgeholt</button>
+    </div>
+  </div>`;
+}
+
+/** Startansicht ohne Ziel: ggf. "Mein Auto" + Hinweis. */
+function renderHome() {
+  $('results').innerHTML = carCardHtml() +
+    `<p class="hint">Tippe auf einen Parkplatz für Details oder gib ein Ziel ein. Auf eine freie Stelle tippen setzt eine Markierung – erst „Hierhin fahren“ plant die Route.</p>`;
+}
+
+function downloadReminder() {
+  const rec = getParked();
+  const dl = rec && deadline(rec);
+  if (!dl?.until) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(icsFor(rec, dl.until));
+  a.download = 'parkpro-erinnerung.ics';
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  status(`Erinnerung für ${fmtClock(new Date(dl.until - 10 * 60000))} – im Kalender hinzufügen`, { ms: 4000 });
+}
+
+// Countdown aktuell halten (nur wenn die Startansicht sichtbar ist)
+setInterval(() => { if (!state.dest && !nav && !document.hidden && getParked()) renderHome(); }, 30000);
 
 async function setDestination(dest) {
   state.dest = dest;
@@ -663,7 +738,7 @@ function renderResult() {
       <div class="legend">${CATEGORIES.filter(c => opts.cats.includes(c.id)).map(c => `<span><i style="--c:${c.color}"></i>${c.label}</span>`).join('')}</div>
       <div class="actions">
         <button class="btn primary" data-act="nav">${icon('navigate', 18)} Navigation starten</button>
-        <button class="btn" data-act="sim">${icon('play', 16)} Testfahrt</button>
+        ${$('testMode').checked ? `<button class="btn" data-act="sim">${icon('play', 16)} Testfahrt</button>` : ''}
         <a class="btn" href="${esc(googleMapsUrl(loop.route))}" target="_blank" rel="noopener">${icon('map', 18)} Google Maps</a>
       </div>
     </div>`;
@@ -737,7 +812,8 @@ function startNav(simulate) {
     status: (msg, ms) => status(msg, { ms: ms || 0 }),
     replanLoop,
     spotAt,
-    onExit: () => { nav = null; if (state.result) renderResult(); },
+    duration: readOpts().duration,
+    onExit: ({ parked } = {}) => { nav = null; if (parked) { clearDestination(); setSheet(1); } else if (state.result) renderResult(); },
   });
 }
 
@@ -775,6 +851,9 @@ function spotAt(pos) {
 $('results').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'clear') clearDestination();
+  if (act === 'car-ics') downloadReminder();
+  if (act === 'car-done') { clearParked(); renderHome(); setSheet(0); }
+  if (act === 'car-show') { const r = getParked(); if (r) map.flyTo({ center: [r.lon, r.lat], zoom: 17, duration: reduceMotion.matches ? 0 : 800 }); }
   if (act === 'nav') startNav(false);
   if (act === 'sim') startNav(true);
 });
@@ -849,6 +928,7 @@ window.addEventListener('resize', () => setSheet(sheet.idx));
 setSheet(0); // ohne Ziel klein, damit die Karte sichtbar ist
 
 restoreSettings();
+mapReady.then(() => { if (!state.dest) { renderHome(); if (getParked()) setSheet(1); } });
 $('maxWalkOut').textContent = `${$('maxWalk').value} m`;
 updateSummary();
 

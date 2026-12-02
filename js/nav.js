@@ -2,6 +2,7 @@
 // Abbiegehinweise mit Sprachausgabe, "Parkiert"-Knopf, Plan B und erweiterte Runde.
 import { haversine, makeProjection, pointSegDist } from './geo.js';
 import { icon as svg } from './icons.js';
+import { setParked, deadline, fmtClock } from './car.js';
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const AUTO_EXTEND_S = 10;    // s: so lange wartet die App am Rundenende, dann startet die erweiterte Runde von selbst
@@ -407,10 +408,17 @@ export function startNavigation(ctx) {
     const spot = s.mode === 'garage' ? null : ctx.spotAt?.(pos);
     let hint = '';
     const dot = (c) => `<span class="dot" style="--c:${c}" aria-hidden="true"></span>`;
-    if (spot?.cat === 0) hint = `<p class="nav-hint">${dot('#2563eb')}Blaue Zone: Parkscheibe einstellen! Max. ${spot.dauer || 60} min.</p>`;
+    const rec = {
+      lon: pos.lon, lat: pos.lat, time: Date.now(), dest,
+      mode: s.mode === 'garage' ? 'garage' : 'street', garage: s.mode === 'garage' ? ctx.planB?.name : null,
+      cat: spot?.cat ?? null, dauer: spot?.dauer || 0, planned: ctx.duration || 60,
+    };
+    const dl = deadline(rec);
+    if (spot?.cat === 0) hint = `<p class="nav-hint">${dot('#2563eb')}Blaue Zone: Parkscheibe auf ${fmtClock(dl.disc)} stellen – gültig bis ${fmtClock(dl.until)}.</p>`;
     else if (spot?.cat === 2) hint = `<p class="nav-hint">${dot('#ea580c')}Gebührenpflichtig: an der Parkuhr oder per App bezahlen.</p>`;
     else if (spot?.cat === 1) hint = `<p class="nav-hint">${dot('#16a34a')}Weiss gratis${spot.dauer ? ` – max. ${fmtDur(spot.dauer)}` : ''}.</p>`;
-    try { localStorage.setItem('parkpro.parked', JSON.stringify({ ...pos, time: Date.now(), dest })); } catch { /* egal */ }
+    setParked(rec);
+    s.didPark = true;
     speak('Gut parkiert!');
     showSheet(`${svg('check-circle', 24)} Parkiert`, `
       <p>Zu Fuss zum Ziel: ca. ${walk} m (≈ ${Math.max(1, Math.round(walk / 1.3 / 60))} min)</p>${hint}
@@ -502,7 +510,7 @@ export function startNavigation(ctx) {
     el.sheet.hidden = true;
     document.body.classList.remove('navigating');
     map.easeTo({ pitch: 0, bearing: 0, duration: reduceMotion.matches ? 0 : 600 });
-    ctx.onExit?.();
+    ctx.onExit?.({ parked: !!s.didPark });
   }
 
   function status(msg, ms) { ctx.status?.(msg, ms); }

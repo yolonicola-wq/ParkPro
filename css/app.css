@@ -243,6 +243,14 @@ input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 
 }
 .icon-btn .ic { width: 30px; height: 30px; padding: 6px; border-radius: 50%; background: var(--bg-soft); }
 
+/* Mein Auto */
+.car-pin {
+  width: 34px; height: 34px; border-radius: 50%; background: #111827; color: #fff; border: 3px solid #fff;
+  display: grid; place-items: center; box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+}
+.car-card .badge { display: inline-flex; align-items: center; gap: 4px; }
+.car-left { margin: 4px 0; font-size: 1.12rem; font-variant-numeric: tabular-nums; }
+
 /* Info-Blasen auf der Karte */
 .pp-popup .maplibregl-popup-content {
   background: var(--bg); color: var(--fg); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); font: inherit;
