@@ -9,6 +9,9 @@ on:
   schedule:
     - cron: '0 3 * * 1'   # montags 03:00 UTC
   workflow_dispatch:
+  push:                   # Änderungen an diesem Job testen sich sofort selbst
+    branches: [main]
+    paths: ['.github/workflows/update-data.yml']
 
 permissions:
   contents: write
