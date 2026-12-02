@@ -1,4 +1,4 @@
-import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin } from './data.js';
+import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF } from './data.js';
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
@@ -38,6 +38,7 @@ function readOpts() {
     startMode: $('startMode').value,
     garagePenalty: GARAGE_PENALTY,
     priceOf: (g) => garagePrice(g.info, +$('duration').value),
+    streetPrice,
   };
 }
 
@@ -216,17 +217,56 @@ function openPopup(lngLat, html, target) {
     setDestination(target);
   });
   popup.on('close', () => { if (popup?.getElement() === el) popup = null; });
+  requestAnimationFrame(() => keepPopupVisible(el));
+}
+
+/** Blase ganz sichtbar machen: Karte verschieben, falls sie am Rand oder unter Suche/Panel liegt. */
+function keepPopupVisible(el) {
+  if (!el?.isConnected) return;
+  {
+    const r = el.getBoundingClientRect();
+    const top = (document.querySelector('.quick')?.getBoundingClientRect().bottom || 0) + 8;
+    const bottom = window.innerWidth < 820 ? $('panel').getBoundingClientRect().top - 8 : window.innerHeight - 8;
+    const left = window.innerWidth >= 820 ? $('panel').getBoundingClientRect().right + 8 : 8;
+    const dx = r.left < left ? r.left - left : r.right > window.innerWidth - 8 ? r.right - (window.innerWidth - 8) : 0;
+    const dy = r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
+    if (dx || dy) map.panBy([dx, dy], { duration: reduceMotion.matches ? 0 : 300 });
+  }
 }
 const goBtn = `<button class="btn primary pp-go" data-act="go">${icon('navigate', 16)} Hierhin fahren</button>`;
 
-function spotText(cat, dauer) {
+const fmtDur = (min) => (min >= 60 ? `${+(min / 60).toFixed(1)} h` : `${min} min`);
+const chf = (x) => (x === 0 ? 'gratis' : `CHF ${Number.isInteger(x) ? `${x}.–` : x.toFixed(2)}`);
+
+/** Info-Blase eines Strassenparkplatzes: Art, Höchstdauer und was er kostet. */
+function spotInfo(cat, dauer, lon, lat) {
   const c = CATEGORIES.find(x => x.id === cat);
-  const max = dauer ? (dauer >= 60 ? `max. ${dauer % 60 ? (dauer / 60).toFixed(1) : dauer / 60} h` : `max. ${dauer} min`) : null;
-  const how = cat === 0 ? 'mit Parkscheibe (Anwohner mit Parkkarte unbegrenzt)'
-    : cat === 2 ? 'gebührenpflichtig (Parkuhr oder App)'
-    : cat === 1 ? 'gratis'
-    : cat === 3 ? 'nur mit Behindertenausweis' : cat === 4 ? 'nur für Elektroautos beim Laden' : '';
-  return { title: c?.label || 'Parkplatz', detail: [max, how].filter(Boolean).join(' · '), color: c?.color || '#888' };
+  const want = +$('duration').value;
+  const maxTxt = dauer ? `max. ${fmtDur(dauer)}` : null;
+  const lines = [];
+  let cost = '';
+  if (cat === 2) {
+    const high = isHighTariff(lon, lat);
+    const steps = [30, 60, 120, 240].filter(m => !dauer || m <= dauer);
+    lines.push(`${high ? 'Hochtarifzone (Innenstadt/Oerlikon)' : 'Normaltarif'}${maxTxt ? ` · ${maxTxt}` : ''}`);
+    cost = `<div class="pp-price">${steps.map(m => `<span>${fmtDur(m)} <b>${chf(streetPrice(m, high))}</b></span>`).join('')}</div>`;
+    if (dauer && want > dauer) lines.push(`Deine Parkdauer (${fmtDur(want)}) ist hier nicht erlaubt.`);
+    else if (!steps.includes(want) && want < 1440) lines.push(`Für deine Parkdauer (${fmtDur(want)}): ${chf(streetPrice(want, high))}`);
+    lines.push(high && zonesInfo?.bedienungszeiten ? `Gebührenpflichtig ${zonesInfo.bedienungszeiten.replace('Montag - Samstag', 'Mo–Sa').replace(' - ', '–')}, sonst gratis · Parkuhr oder App`
+      : 'Gebührenpflichtig zu den Betriebszeiten der Parkuhr · Parkuhr oder App');
+  } else if (cat === 0) {
+    cost = `<div class="pp-price"><span>${fmtDur(dauer || 60)} <b>gratis</b></span><span>ganzer Tag <b>${chf(DAY_PERMIT_CHF)}</b></span></div>`;
+    lines.push(`Mit Parkscheibe gratis, ${maxTxt || 'max. 1 h'} (Mo–Sa; Mittag bis 14.30, abends bis 9 Uhr)`);
+    lines.push(`Länger: <a href="https://www.stadt-zuerich.ch/de/mobilitaet/parkieren/parkbewilligungen/tagesbewilligungen.html" target="_blank" rel="noopener">Tagesbewilligung Blaue Zone</a> ${chf(DAY_PERMIT_CHF)}, digital – kein Ausdruck nötig`);
+  } else if (cat === 1) {
+    cost = `<div class="pp-price"><span>${maxTxt || 'Parkieren'} <b>gratis</b></span></div>`;
+  } else {
+    lines.push(cat === 3 ? 'Nur mit Behindertenausweis' : cat === 4 ? 'Nur für Elektroautos beim Laden' : '');
+  }
+  return {
+    title: c?.label || 'Parkplatz', color: c?.color || '#888',
+    html: cost + lines.filter(Boolean).map(l => `<p>${l}</p>`).join(''),
+  };
 }
 
 async function reverseLabel(lon, lat) {
@@ -253,8 +293,8 @@ map.on('click', async (e) => {
   }
   if (hit) {
     const [lon, lat] = hit.geometry.coordinates;
-    const t = spotText(+hit.properties.cat, +hit.properties.dauer || 0);
-    openPopup([lon, lat], `<div class="pp"><b><span class="dot" style="--c:${t.color}"></span>${esc(t.title)}</b><p>${esc(t.detail)}</p>${goBtn}</div>`,
+    const t = spotInfo(+hit.properties.cat, +hit.properties.dauer || 0, lon, lat);
+    openPopup([lon, lat], `<div class="pp"><b><span class="dot" style="--c:${t.color}"></span>${esc(t.title)}</b>${t.html}${goBtn}</div>`,
       { lon, lat, label: `${t.title}-Parkplatz` });
     return;
   }
@@ -266,6 +306,7 @@ map.on('click', async (e) => {
   const addr = await reverseLabel(lngLat.lng, lngLat.lat);
   if (addr && popup === mine) {
     popup.getElement().querySelector('.pp-addr').textContent = addr;
+    requestAnimationFrame(() => keepPopupVisible(popup?.getElement()));
     target.label = addr;
   }
 });
@@ -280,7 +321,8 @@ const dataReady = (async () => {
     status('Lade Parkplatzdaten …');
     [state.spots, state.garages] = await Promise.all([loadParking(), loadGarages()]);
     await attachGarageHeights(state.garages).catch(() => {}); // Einfahrtshöhen aus OSM (optional)
-    const [info, manual] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo()]);
+    const [info, manual] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo(), loadTariffZones()]);
+    for (const s of state.spots) if (s.cat === 2) s.high = isHighTariff(s.lon, s.lat); // Hochtarifzone?
     for (const g of state.garages) {
       // Parkleitsystem zuerst; fehlen dort Preise, ergänzen die recherchierten Angaben (z.B. Helvetiaplatz)
       const pls = g.pls ? info[g.pls] : null;

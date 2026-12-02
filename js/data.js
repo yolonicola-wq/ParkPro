@@ -31,6 +31,51 @@ export async function loadGarages() {
   return res.json();
 }
 
+// ---------------------------------------------------------------- Gebühren Strassenparkplätze
+// Quelle: Stadt Zürich, Vorschriften über die Parkierungs- und Parkuhrkontrollgebühren (AS 551.330, Fassung 2017),
+// Tarifzonen aus dem Geodatensatz "Gebietseinteilung Parkierungsgebühren". Abgeglichen mit Tarif-Angaben in OSM.
+export const DAY_PERMIT_CHF = 15; // Tagesbewilligung Blaue Zone (stadt-zuerich.ch, Tagesbewilligungen)
+let zones = [];
+export let zonesInfo = null;
+
+export async function loadTariffZones() {
+  try {
+    const res = await fetch('data/tarifzonen.geojson');
+    if (!res.ok) return;
+    const fc = await res.json();
+    // Liste von Polygonen, jedes = [Aussenring, ...Löcher]
+    zones = fc.features.flatMap(f => (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates));
+    zonesInfo = fc.features[0]?.properties || null;
+  } catch { /* ohne Zonen: alle als Normaltarif */ }
+}
+
+function inRing(lon, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+/** Liegt der Punkt in der Hochtarifzone (Innenstadt, Oerlikon)? */
+export function isHighTariff(lon, lat) {
+  return zones.some(poly => inRing(lon, lat, poly[0]) && !poly.slice(1).some(hole => inRing(lon, lat, hole)));
+}
+
+/**
+ * Gebühr in CHF für einen gebührenpflichtigen Strassenparkplatz.
+ * Hochtarif: Parkuhrkontrollgebühr CHF 0.50 / 20 min; ab 30 min zusätzlich Parkierungsgebühr
+ *            CHF 0.50 / 10 min bis 2 h, danach CHF 0.50 / h  →  30 min 1.–, 1 h 3.–, 2 h 7.50
+ * Übrige Stadt: CHF 0.50 / h
+ */
+export function streetPrice(minutes, high) {
+  const t = Math.max(1, minutes);
+  if (!high) return 0.5 * Math.ceil(t / 60);
+  let p = 0.5 * Math.ceil(t / 20);
+  if (t > 30) p += 0.5 * Math.ceil((Math.min(t, 120) - 30) / 10) + 0.5 * Math.ceil(Math.max(0, t - 120) / 60);
+  return Math.round(p * 100) / 100;
+}
+
 /** Tarife & Infos der PLS-Parkhäuser (tools/build-garage-info.ps1), Map pls-id -> info. */
 export async function loadGarageInfo() {
   const res = await fetch('data/garage-info.json');

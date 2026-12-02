@@ -266,6 +266,9 @@ input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 
 .pp b { display: flex; align-items: center; gap: 6px; font-size: 1rem; }
 .pp p { margin: 4px 0 0; font-size: .88rem; color: var(--muted); }
 .pp .pp-go { width: 100%; margin-top: 10px; }
+.pp-price { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.pp-price span { background: var(--bg-soft); border-radius: 8px; padding: 4px 8px; font-size: .88rem; color: var(--muted); }
+.pp-price b { color: var(--fg); font-variant-numeric: tabular-nums; }
 .plan {
   border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px;
 }

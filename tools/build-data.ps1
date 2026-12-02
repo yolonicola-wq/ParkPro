@@ -23,6 +23,12 @@ if ($Download -or -not (Test-Path $davP)) {
   Invoke-WebRequest -UseBasicParsing "$dav`?$q&typename=oeff_strassenparkierung_dav_p" -OutFile $davP -TimeoutSec 300
   Invoke-WebRequest -UseBasicParsing "$dav`?$q&typename=oeff_strassenparkierung_dav_l" -OutFile $davL -TimeoutSec 300
 }
+# Tarifzonen der gebührenpflichtigen Strassenparkplätze (Hochtarif: Innenstadt, Oerlikon)
+$zonesOut = Join-Path $out 'tarifzonen.geojson'
+if ($Download -or -not (Test-Path $zonesOut)) {
+  Write-Host 'Lade Tarifzonen ...'
+  Invoke-WebRequest -UseBasicParsing "$wfs/Gebietseinteilung_Parkierungsgebuehren?$q&typename=tarifzonen" -OutFile $zonesOut -TimeoutSec 120
+}
 if ($Download -or -not (Test-Path $garageRaw)) {
   Write-Host 'Lade Parkhaeuser ...'
   Invoke-WebRequest -UseBasicParsing "$wfs/Oeffentlich_zugaengliche_Parkhaeuser?$q&typename=poi_parkhaus_view" -OutFile $garageRaw -TimeoutSec 120

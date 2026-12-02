@@ -114,7 +114,8 @@ export function evaluateSegments(graph, dest, opts) {
   const wc = walkDistances(graph, dest);
   // Gebührenpflichtige Plätze "kosten" etwas: ~CHF 3/h, 1 CHF ~ 20 s. Mit "Gratis bevorzugen" deutlich mehr.
   const hours = Math.min(opts.duration, 600) / 60;
-  const paidPenalty = (opts.preferFree ? 240 : 0) + 3 * Math.max(0.5, hours) * 20;
+  // Echter Strassentarif (Hoch- vs. Normaltarifzone); 1 CHF ~ 20 s. Mit "Gratis bevorzugen" zusätzlich 4 min Abzug.
+  const paidPenaltyFor = (sp) => (opts.preferFree ? 240 : 0) + (opts.streetPrice ? opts.streetPrice(opts.duration, sp.high) : 3 * Math.max(0.5, hours)) * 20;
   let total = 0;
   for (const s of graph.segs) {
     s.val = null;
@@ -127,7 +128,7 @@ export function evaluateSegments(graph, dest, opts) {
       if (walk > opts.maxWalk) return;
       const p = pTable[sp.cat];
       logNone += Math.log(1 - p); pSum += p; wSum += p * walk; maxW = Math.max(maxW, walk);
-      if (sp.cat === 2) xSum += p * paidPenalty;
+      if (sp.cat === 2) xSum += p * paidPenaltyFor(sp);
       ok.push(sp);
     });
     if (ok.length) {
