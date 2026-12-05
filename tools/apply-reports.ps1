@@ -38,7 +38,15 @@ foreach ($i in $issues) {
   [void]$done.Add($i['number'])
   Write-Host "Issue $($i['number']): $($b['name']) gesperrt"
 }
-$ov['blocked'] = $blocked.ToArray()
-[IO.File]::WriteAllText($ovPath, $ser.Serialize($ov), (New-Object Text.UTF8Encoding $false))
+# Nur schreiben, wenn es Neues gibt: die Datei wird auch von Hand gepflegt und soll lesbar formatiert bleiben
+if ($done.Count -eq 0) { [IO.File]::WriteAllText($donePath, ''); Write-Host "Keine neuen Meldungen, overrides.json unveraendert"; exit 0 }
+# Nur den Abschnitt "blocked" ersetzen (eine Zeile pro Sperre), der Rest der Datei bleibt wie von Hand formatiert
+$lines = @($blocked | ForEach-Object { '    ' + $ser.Serialize($_) }) -join ",`n"
+$section = if ($lines) { "`"blocked`": [`n$lines`n  ]" } else { '"blocked": []' }
+$text = [IO.File]::ReadAllText($ovPath, [Text.Encoding]::UTF8)
+$rx = '"blocked"\s*:\s*\[[^\]]*\]'
+if ($text -match $rx) { $text = $text -replace $rx, $section.Replace('$', '$$') }
+else { $text = $text -replace '\s*\}\s*$', (",`n  " + $section.Replace('$', '$$') + "`n}`n") }
+[IO.File]::WriteAllText($ovPath, $text, (New-Object Text.UTF8Encoding $false))
 [IO.File]::WriteAllText($donePath, ($done -join ' '))
 Write-Host "Gemeldete Fahrverbote: $($blocked.Count) total, $($done.Count) neu uebernommen"
