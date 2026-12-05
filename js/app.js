@@ -226,6 +226,18 @@ function arrowImage() {
   return ctx.getImageData(0, 0, size, size);
 }
 
+/** Runder Parkhaus-Marker (Farbe nach Belegung) als Kartenbild – als Symbol mit Kollisionserkennung, damit sich nichts überlappt. */
+const GARAGE_COLORS = { ok: '#16a34a', low: '#d97706', full: '#dc2626', unknown: '#64748b' };
+function badgeImage(color) {
+  const r = 22, size = 2 * r + 4, c = document.createElement('canvas'); // Pixelverhältnis 2 → 24 px auf dem Bildschirm
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.beginPath(); ctx.arc(size / 2, size / 2, r - 2, 0, Math.PI * 2);
+  ctx.fillStyle = color; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+  return ctx.getImageData(0, 0, size, size);
+}
+
 const empty = { type: 'FeatureCollection', features: [] };
 
 let markMapReady;
@@ -235,6 +247,7 @@ const mapReady = new Promise(r => { markMapReady = r; });
 map.on('style.load', () => {
   if (currentStyle === 'dark') tuneDarkStyle();
   if (!map.hasImage('pp-arrow')) map.addImage('pp-arrow', arrowImage(), { pixelRatio: 2 });
+  for (const [k, col] of Object.entries(GARAGE_COLORS)) if (!map.hasImage('g-' + k)) map.addImage('g-' + k, badgeImage(col), { pixelRatio: 2 });
   for (const name of ['walk', 'spots', 'routeSpots', 'garages', 'nav-approach']) {
     if (!map.getSource(name)) map.addSource(name, { type: 'geojson', data: mapData[name] || empty });
   }
@@ -284,22 +297,18 @@ map.on('style.load', () => {
     },
   });
 
-  map.addLayer({
-    id: 'garages', type: 'circle', source: 'garages',
-    paint: {
-      'circle-radius': ['case', ['get', 'plan'], 13, 9],
-      'circle-color': ['match', ['get', 'state'], 'ok', '#16a34a', 'low', '#d97706', 'full', '#dc2626', '#64748b'],
-      'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2,
-    },
+  // Parkhäuser: Kreis + Zahl als ein Symbol. Überdecken sich zwei, bleibt das wichtigere sichtbar
+  // (Plan B/C > frei > knapp > voll > unbekannt, dann mehr freie Plätze); die anderen erscheinen beim Hineinzoomen.
+  const garageLayout = (plan) => ({
+    'icon-image': ['concat', 'g-', ['get', 'state']],
+    'icon-size': plan ? 1.3 : ['case', ['==', ['get', 'state'], 'unknown'], 0.8, 1],
+    'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'],
+    'text-size': ['case', ['>=', ['length', ['get', 'label']], 3], plan ? 11 : 9, plan ? 13 : 11],
+    'icon-allow-overlap': plan, 'text-allow-overlap': plan, 'icon-padding': 1,
+    'symbol-sort-key': ['get', 'rank'],
   });
-  map.addLayer({
-    id: 'garage-labels', type: 'symbol', source: 'garages',
-    layout: {
-      'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
-      'text-allow-overlap': true,
-    },
-    paint: { 'text-color': '#ffffff' },
-  });
+  map.addLayer({ id: 'garages', type: 'symbol', source: 'garages', filter: ['!', ['get', 'plan']], layout: garageLayout(false), paint: { 'text-color': '#ffffff' } });
+  map.addLayer({ id: 'garages-plan', type: 'symbol', source: 'garages', filter: ['get', 'plan'], layout: garageLayout(true), paint: { 'text-color': '#ffffff' } });
   // Ladestationen (nur im E-Auto-Modus sichtbar): Quadrat mit Blitz-Farbe nach Live-Status
   if (!map.getSource('charging')) map.addSource('charging', { type: 'geojson', data: mapData.charging || empty });
   map.addLayer({
@@ -468,14 +477,14 @@ map.on('click', async (e) => {
   if (nav) return;
   const pad = 14; // Fingerbreite
   const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
-  const layers = ['charging', 'garages', 'routeSpots', 'spots'].filter(l => map.getLayer(l) && map.getLayoutProperty(l, 'visibility') !== 'none');
+  const layers = ['charging', 'garages-plan', 'garages', 'routeSpots', 'spots'].filter(l => map.getLayer(l) && map.getLayoutProperty(l, 'visibility') !== 'none');
   const hit = map.queryRenderedFeatures(box, { layers })[0];
   if (hit?.layer.id === 'charging') {
     const st = state.charging[+hit.properties.i];
     openPopup([st.lon, st.lat], chargingPopupHtml(st), { lon: st.lon, lat: st.lat, label: `Ladestation ${chargingName(st)}` });
     return;
   }
-  if (hit?.layer.id === 'garages') {
+  if (hit?.layer.id.startsWith('garages')) {
     const p = hit.properties;
     const [lon, lat] = hit.geometry.coordinates;
     openPopup([lon, lat], `<div class="pp"><b><span class="pbadge" aria-hidden="true">P</span> ${esc(p.name)}</b><p>${esc(p.info)}</p>
@@ -504,7 +513,7 @@ map.on('click', async (e) => {
     target.label = addr;
   }
 });
-for (const l of ['charging', 'garages', 'spots', 'routeSpots']) {
+for (const l of ['charging', 'garages', 'garages-plan', 'spots', 'routeSpots']) {
   map.on('mouseenter', l, () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', l, () => { map.getCanvas().style.cursor = ''; });
 }
@@ -1153,7 +1162,11 @@ function renderGarages() {
       const info = [`${s.text}`, `${g.plaetze} Plätze`, g.maxheight ? `Einfahrt max. ${g.maxheight} m` : null, g.adresse].filter(Boolean).join(' · ');
       return {
         type: 'Feature', geometry: { type: 'Point', coordinates: [g.lon, g.lat] },
-        properties: { name: g.name, state: s.state, label: s.short, info, plan: planIds.has(g.name) },
+        properties: {
+          name: g.name, state: s.state, label: s.short, info, plan: planIds.has(g.name),
+          // Wichtigkeit bei Überdeckung (kleiner = wichtiger)
+          rank: { ok: 0, low: 1, full: 2, unknown: 3 }[s.state] * 10000 - Math.min(9999, g.live?.free ?? state.live?.get(g.pls)?.free ?? 0),
+        },
       };
     }),
   });
