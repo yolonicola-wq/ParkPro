@@ -22,12 +22,33 @@
   <!-- Ladebildschirm -->
   <div id="splash" class="splash" role="status" aria-label="ParkPro wird geladen">
     <div class="splash-inner">
-      <div class="splash-logo" aria-hidden="true">
-        <svg viewBox="0 0 64 64" width="64" height="64"><path d="M24 48V16h10.5c7 0 11.5 4 11.5 10.5S41.5 37 34.5 37H30v11z M30 31h4c3.3 0 5.5-1.7 5.5-4.5S37.3 22 34 22h-4z" fill="#fff"/></svg>
-      </div>
+      <!-- Kleine Szene von oben: ein Auto fährt ein und parkiert in der freien Lücke -->
+      <svg class="splash-scene" viewBox="0 0 240 140" width="240" height="140" aria-hidden="true">
+        <defs>
+          <g id="ppCar">
+            <rect x="-21" y="-11.5" width="42" height="23" rx="7"/>
+            <rect class="glass" x="3" y="-8.5" width="9" height="17" rx="2.5"/>
+            <rect class="glass" x="-15" y="-7.5" width="6" height="15" rx="2"/>
+          </g>
+        </defs>
+        <!-- Strasse mit Mittellinie -->
+        <rect x="0" y="76" width="240" height="56" rx="10" class="road"/>
+        <line x1="8" y1="104" x2="232" y2="104" class="lane"/>
+        <!-- Parkfelder -->
+        <path class="bays" d="M36 12v52M78 12v52M120 12v52M162 12v52M204 12v52M30 64h180"/>
+        <rect class="bay-free" x="122" y="14" width="38" height="48" rx="4"/>
+        <text class="bay-p" x="141" y="46" text-anchor="middle">P</text>
+        <use href="#ppCar" class="car-parked" transform="translate(57 39) rotate(-90)"/>
+        <use href="#ppCar" class="car-parked" transform="translate(99 37) rotate(-90)"/>
+        <use href="#ppCar" class="car-parked" transform="translate(183 39) rotate(-90)"/>
+        <!-- unser Auto -->
+        <g id="splashCar" class="car-me">
+          <ellipse class="beam" cx="34" cy="0" rx="14" ry="9"/>
+          <use href="#ppCar"/>
+        </g>
+      </svg>
       <div class="splash-title">ParkPro</div>
-      <div class="splash-sub">Parkplatz finden in Zürich</div>
-      <div class="splash-bar" aria-hidden="true"><i></i></div>
+      <div class="splash-sub" id="splashSub">Parkplatz finden in Zürich</div>
     </div>
   </div>
 

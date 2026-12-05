@@ -524,7 +524,9 @@ const dataReady = (async () => {
       g.info = pls && plsHasPrice ? pls : (manual[g.name] ? { ...(pls || {}), ...manual[g.name] } : pls || null);
       if (g.info?.hoehe) g.maxheight = g.info.hoehe; // Angabe des Betreibers ist genauer als OSM
     }
-    status(`${state.spots.length.toLocaleString('de-CH')} Parkplätze geladen`, { ms: 2000 });
+    // Kein Hinweis-Bubble: die Zahl steht auf dem Ladebildschirm
+    const sub = $('splashSub'); if (sub) sub.textContent = `${state.spots.length.toLocaleString('de-CH')} Parkplätze bereit`;
+    status(null);
   } catch (e) {
     status(e.message, { error: true });
     throw e;
@@ -1471,7 +1473,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 (() => {
   const t0 = performance.now();
   const hide = () => {
-    const wait = Math.max(0, 700 - (performance.now() - t0));
+    const wait = Math.max(0, (reduceMotion.matches ? 500 : 1900) - (performance.now() - t0)); // Auto darf fertig einparkieren
     setTimeout(() => { $('splash')?.classList.add('is-done'); setTimeout(() => $('splash')?.remove(), 600); }, wait);
   };
   Promise.all([dataReady, mapReady]).then(hide, hide);
