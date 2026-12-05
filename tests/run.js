@@ -85,7 +85,10 @@ for (const [name, lon, lat] of [['Selnau', 8.5317, 47.3713], ['Seefeld', 8.5525,
   check(`${name}: Runde lückenlos`, cont);
   check(`${name}: keine verbotenen Abbiegungen`, turns);
   check(`${name}: Einbahnen respektiert`, r.route.every(eid => { const e = E[eid], s = graph.segs[e.seg]; return e.reverse ? s.oneway <= 0 : s.oneway >= 0; }));
-  check(`${name}: kaum doppelte Strassen`, r.reused <= 1, `doppelt=${r.reused}`);
+  // Doppelt fahren ist erlaubt (lieber nochmals durch eine Strasse als weit laufen), aber nicht im Kreis
+  check(`${name}: höchstens 30 % doppelt gefahren`, r.reused <= 0.3 * r.route.length, `doppelt=${r.reused} von ${r.route.length}`);
+  check(`${name}: Wenden nur in Sackgassen`, r.route.every((eid, i) => !i || E[eid].seg !== E[r.route[i - 1]].seg
+    || graph.out[E[eid].from].filter(x => graph.turnAllowed(r.route[i - 1], x) && E[x].seg !== E[eid].seg).length === 0));
   check(`${name}: Fussweg ≤ Maximum`, r.maxWalk <= opts.maxWalk, `${Math.round(r.maxWalk)} m`);
   check(`${name}: Chance plausibel`, r.pFound > 0 && r.pFound < 1, r.pFound.toFixed(2));
 }
@@ -113,6 +116,17 @@ try {
     }
     check('Plätze pro Art gezählt', Object.values(r.byCat).reduce((a, b) => a + b, 0) === r.spotsPassed);
   }
+  // Mehr Fussweg erlaubt -> Chance darf nicht sinken (Start bleibt nahe am Ziel, keine Mini-Runden)
+  const chances = [];
+  for (const mw of [200, 300, 500, 700]) {
+    const o = { ...opts, maxWalk: mw };
+    evaluateSegments(graph, dest, o);
+    const en = findEntry(graph, appr.coords, dest, o);
+    const rr = planSearchLoop(graph, en ? en.node : nearestNode(graph, dest.lon, dest.lat), { ...o, startEdge: en?.edge >= 0 ? en.edge : undefined }, null);
+    chances.push(Math.round(rr.pFound * 100));
+  }
+  check(`Mehr Fussweg → nicht weniger Chance (${chances.join(' / ')} %)`, chances.every((c, i) => !i || c >= chances[i - 1] - 4));
+  check('Keine Mini-Runde mit kaum Chance', chances.every(c => c >= 15));
 } catch (err) { check('Anfahrt (OSRM) erreichbar', false, err.message); }
 
 check('Drucktabelle vollständig', ['tief', 'mittel', 'hoch'].every(k => PRESSURE[k]));

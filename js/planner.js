@@ -47,13 +47,16 @@ const PARK_STREET = 45;      // s fürs Einparken
 const PARK_GARAGE = 120;     // s Einfahrt, Ticket, Rampe
 const CORRELATION = 0.6;     // Abhängigkeit der Plätze innerhalb eines Abschnitts
 const REUSE_PENALTY = 8;    // s pro doppelt gefahrenem Abschnitt: lieber nochmals durch eine Strasse (oder Sackgasse) als weit laufen
-const NO_FALLBACK = 900;     // s wenn kein Parkhaus erlaubt ist: "weiter suchen"
+const NO_FALLBACK = 1800;    // s wenn kein Parkhaus erlaubt ist: "weiter suchen" (nochmals kreisen, weiter weg) – bewusst teuer, sonst lohnen sich nur Mini-Runden
 const BEAM = 250;
 const MAX_STEPS = 90;
 const MAX_DRIVE = 15 * 60;   // s maximale Suchrunde
 const NO_FALLBACK_SURE = 3600; // "Sicher einen Platz": nichts finden zählt wie eine Stunde
 const MAX_DRIVE_SURE = 25 * 60;
 const MAX_STEPS_SURE = 150;
+const CHANCE_SLACK = 90;    // s: so viel "teurer" darf eine Runde sein, wenn sie dafür mehr Chance hat
+const MIN_CHANCE = 0.35;    // darunter prüfen, ob eine gezielte Suchrunde deutlich mehr Chance bringt
+const ENTRY_WALK = 300;     // m: Suchrunde beginnt spätestens, wenn man so nah am Ziel ist
 
 export function spotAllowed(spot, opts) {
   if (!opts.cats.includes(spot.cat)) return false;
@@ -204,6 +207,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
   const init = { node: startNode, prevSeg: se >= 0 ? edges[se].seg : -1, prevEdge: se, t: 0, cost: 0, pnf: 1, path: null, steps: 0 };
   init.J = fb[startNode];
   let best = init;
+  const near = []; // Kandidaten nahe am Optimum (für "mehr Chance bei fast gleicher Zeit")
   let bestRoute = null; // beste nicht-leere Runde (der Nutzer will zuerst auf der Strasse suchen)
   let beam = [init];
 
@@ -235,9 +239,17 @@ export function planSearchLoop(graph, startNode, opts, garage) {
         if (!old || ns.J < old.J) next.set(eid, ns);
         if (ns.J < best.J) best = ns;
         if (ns.pnf < 1 && (!bestRoute || ns.J < bestRoute.J)) bestRoute = ns;
+        if (ns.J < best.J + CHANCE_SLACK) near.push(ns);
       }
     }
     beam = [...next.values()].sort((a, b) => a.J - b.J).slice(0, BEAM);
+  }
+  // Unter fast gleich guten Runden (≤ CHANCE_SLACK s schlechter) die mit der höchsten Chance nehmen:
+  // lieber etwas länger fahren als mit kleiner Chance ins Parkhaus / weiter weg.
+  if (best.path) {
+    let pick = best;
+    for (const s of near) if (s.path && s.J <= best.J + CHANCE_SLACK && s.pnf < pick.pnf - 0.01) pick = s;
+    best = pick;
   }
 
   // Wäre ein Parkhaus sofort günstiger, trotzdem die beste Strassenrunde planen (ohne Parkhaus-Ausweg) – mit Hinweis.
@@ -246,6 +258,16 @@ export function planSearchLoop(graph, startNode, opts, garage) {
     return { ...r, garageFaster: true, garageDirect: init.J, garageSecs: garageTime(graph.nodes[startNode], garage) };
   }
   if (!best.path && bestRoute) best = bestRoute; // lohnt sich kaum – trotzdem die beste kurze Runde zeigen
+
+  // Mini-Runde mit kaum Chance (z.B. Start auf einer Brücke, wenige Plätze): "gar nicht suchen" ist keine Option –
+  // dann eine richtige Runde planen, die auf Finden ausgelegt ist. Ein schnelleres Parkhaus bleibt als Hinweis.
+  if (!opts.retry && !opts.sure && (1 - q) * (1 - best.pnf) < MIN_CHANCE) {
+    const r = planSearchLoop(graph, startNode, { ...opts, allowGarage: false, sure: true, retry: true }, null);
+    if (r.route.length && r.pFound >= (1 - q) * (1 - best.pnf) + 0.1) {
+      const gs = garage && opts.allowGarage ? garageTime(graph.nodes[startNode], garage) : undefined;
+      return { ...r, garageFaster: gs != null, garageDirect: init.J, garageSecs: gs };
+    }
+  }
 
   // Pfad rekonstruieren
   const route = [];
@@ -318,7 +340,12 @@ export function findEntry(graph, coords, dest, opts) {
   };
   // Passende Plätze (in Gehdistanz) mit ihrem Abschnitt – der Start richtet sich nach dem ersten echten Platz,
   // nicht nach dem Abschnitt (Quai-Abschnitte zwischen zwei Kreuzungen können mehrere hundert Meter lang sein).
-  const spotPts = hot.flatMap(s => s.val.spots.map(sp => { const [x, y] = proj.toXY(sp.lon, sp.lat); return { x, y, s }; }));
+  // Der Start richtet sich nach Plätzen in bequemer Gehdistanz (max. ENTRY_WALK) – sonst würde ein grösserer
+  // Fussweg den Start weit vom Ziel weg verschieben und die Runde dort draussen enden (weniger Chance statt mehr).
+  const entryWalk = Math.min(opts.maxWalk, ENTRY_WALK);
+  const spotPts = hot.flatMap(s => s.val.spots
+    .filter(sp => haversine(sp.lon, sp.lat, dest.lon, dest.lat) <= entryWalk)
+    .map(sp => { const [x, y] = proj.toXY(sp.lon, sp.lat); return { x, y, s }; }));
   for (let i = 0; i < pts.length; i++) {
     const toDest = haversine(pts[i][0], pts[i][1], dest.lon, dest.lat);
     if (toDest > (graph.radius || 750) - 30) continue;
@@ -336,7 +363,7 @@ export function findEntry(graph, coords, dest, opts) {
       const e = edges.find(x => x.seg === hit.id && x.to === ahead);
       return { node: ahead, edge: e ? e.id : arrivingEdge(ahead, i), reason: 'spots', name: hit.name || '', distToDest: toDest };
     }
-    if (toDest <= opts.maxWalk) {
+    if (toDest <= entryWalk) {
       let node = -1, bd = Infinity;
       for (const n of graph.nodes) { if (!graph.out[n.id].length) continue; const d = nodeDist(n.id, xy[i]); if (d < bd) { bd = d; node = n.id; } }
       return node >= 0 ? { node, edge: arrivingEdge(node, i), reason: 'walk', name: '', distToDest: toDest } : null;
