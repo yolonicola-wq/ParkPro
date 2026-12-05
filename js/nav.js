@@ -11,6 +11,15 @@ const OSRM = [
   'https://routing.openstreetmap.de/routed-car/route/v1/driving',
   'https://router.project-osrm.org/route/v1/driving',
 ];
+const OSRM_FOOT = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
+/** Fussweg (OSRM Fuss-Profil): {coords, dist, dur} */
+export async function footRoute(from, to) {
+  const res = await fetch(`${OSRM_FOOT}/${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error(`Routing ${res.status}`);
+  const r = (await res.json()).routes?.[0];
+  if (!r) throw new Error('Kein Fussweg gefunden');
+  return { coords: r.geometry.coordinates, dist: r.distance, dur: r.distance / 1.3 }; // eigene Gehgeschwindigkeit wie überall in der App
+}
 const OFF_ROUTE_M = 45;      // weiter weg = von der Route abgekommen
 const OFF_ROUTE_FIXES = 3;   // so viele GPS-Punkte in Folge, dann neu berechnen
 const ANNOUNCE_FAR = 150;    // m: "In 150 Metern rechts …"
@@ -330,6 +339,7 @@ export function startNavigation(ctx) {
       : kind === 'garage' ? `Zum Parkhaus ${ctx.planB?.name || ''} · noch ${fmtNav(remaining)}`
       : `Suchrunde · noch ${fmtNav(remaining)}`;
     // "Parkiert" erst zeigen, wenn man parkieren kann: auf der Suchrunde, kurz davor oder kurz vor dem Parkhaus
+    if (kind === 'loop' && !s.loopStart) s.loopStart = Date.now(); // ab hier wird gesucht (fürs Lernen)
     const near = kind === 'loop' || (kind === 'approach' && s.path.ranges[0].to - s.along < 150) || (kind === 'garage' && remaining < 250);
     if (near !== s.showParked) {
       s.showParked = near;
@@ -418,6 +428,7 @@ export function startNavigation(ctx) {
     clearCountdown();
     el.sheet.hidden = true;
     s.extraWalk += 150;
+    s.failedFirst = true; // erste Runde hat nicht gereicht
     status('Berechne erweiterte Runde …');
     try {
       const r = await ctx.replanLoop(s.pos || lastCoord(), { extraWalk: s.extraWalk, exclude: s.driven });
@@ -433,6 +444,7 @@ export function startNavigation(ctx) {
   }
 
   async function goPlanB() {
+    if (ctx.loop) s.failedFirst = true;
     clearCountdown();
     el.sheet.hidden = true;
     if (!ctx.planB) return;
@@ -465,12 +477,29 @@ export function startNavigation(ctx) {
     else if (spot?.cat === 1) hint = `<p class="nav-hint">${dot('#16a34a')}Weiss gratis${spot.dauer ? ` – max. ${fmtDur(spot.dauer)}` : ''}.</p>`;
     setParked(rec);
     s.didPark = true;
+    // Lernen: hat die geplante Runde gereicht? (direkte Fahrt ins Parkhaus zählt nicht)
+    if (ctx.loop && !ctx.simulate) ctx.onTrip?.({ found: s.mode !== 'garage' && !s.failedFirst, searchSecs: s.loopStart ? Math.round((Date.now() - s.loopStart) / 1000) : 0 });
     speak('Gut parkiert!');
-    showSheet(`${svg('check-circle', 24)} Parkiert`, `
-      <p>Zu Fuss zum Ziel: ca. ${walk} m (≈ ${Math.max(1, Math.round(walk / 1.3 / 60))} min)</p>${hint}
-      <a class="btn primary big" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&origin=${pos.lat},${pos.lon}&destination=${dest.lat},${dest.lon}&travelmode=walking">${svg('walk', 22)} Fussweg anzeigen</a>
-      <button class="btn" data-act="stop">Fertig</button>`);
+    const walkHtml = (m) => `<p class="walk-sum">${svg('walk', 20)}<b>${Math.max(1, Math.round(m / 1.3 / 60))} min</b><span>${Math.round(m / 10) * 10} m zu Fuss zum Ziel</span></p>`;
+    showSheet(`${svg('check-circle', 24)} Parkiert`, `<div id="walkSum">${walkHtml(walk)}</div>${hint}
+      <button class="btn primary big" data-act="stop">Fertig</button>`);
     stopTracking();
+    // Oben statt Abbiegehinweis: Fussweg zum Ziel
+    el.arrow.innerHTML = svg('walk', 44); el.arrow.dataset.icon = 'walk';
+    el.dist.textContent = `${Math.round(walk / 10) * 10} m`; el.text.textContent = 'Zu Fuss zum Ziel';
+    // Fussweg in der App zeigen (statt Google Maps): Linie auf der Karte, Karte darauf ausrichten
+    footRoute(pos, dest).then(w => {
+      if (s.stopped) return;
+      // Suchrunde ausblenden – jetzt zählt nur noch der Fussweg
+      ctx.setData('route', emptyFc()); ctx.setData('nav-approach', emptyFc()); ctx.setData('routeSpots', emptyFc());
+      ctx.setData('walkRoute', { type: 'Feature', geometry: { type: 'LineString', coordinates: w.coords }, properties: {} });
+      const sum = document.getElementById('walkSum'); if (sum) sum.innerHTML = walkHtml(w.dist);
+      const lons = w.coords.map(c => c[0]), lats = w.coords.map(c => c[1]);
+      el.dist.textContent = `${Math.round(w.dist / 10) * 10} m`;
+      map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); // Navigations-Innenabstand würde sonst dazugezählt
+      map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]],
+        { padding: { top: (document.querySelector('.nav-top')?.offsetHeight || 110) + 40, bottom: (el.sheet.offsetHeight || 220) + 40, left: 50, right: 50 }, pitch: 0, bearing: 0, duration: 800, maxZoom: 17 });
+    }).catch(() => { /* ohne Linie: Distanz steht trotzdem da */ });
   }
 
   el.sheet.onclick = (e) => {
@@ -554,6 +583,7 @@ export function startNavigation(ctx) {
     puck.remove();
     clearCountdown();
     ctx.setData('nav-approach', emptyFc());
+    ctx.setData('walkRoute', emptyFc());
     el.root.hidden = true;
     el.sheet.hidden = true;
     document.body.classList.remove('navigating');

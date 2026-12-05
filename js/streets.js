@@ -160,7 +160,32 @@ async function localStreets(bb) {
 
 // Korrekturen (z.B. neue Abbiegeverbote durch Velorouten), einmal geladen
 let overrideBans = [];
-const overridesReady = fetch('data/overrides.json').then(r => (r.ok ? r.json() : {})).then(o => { overrideBans = o.turnBans || []; }).catch(() => {});
+let overrideBlocked = []; // gemeldete Fahrverbote für alle (data/overrides.json "blocked")
+const overridesReady = fetch('data/overrides.json').then(r => (r.ok ? r.json() : {})).then(o => { overrideBans = o.turnBans || []; overrideBlocked = o.blocked || []; }).catch(() => {});
+
+// Selbst gemeldete Fahrverbote ("Hier darf man nicht durch"): sofort für dich gesperrt, nur auf diesem Gerät.
+const BLOCK_KEY = 'parkpro.blocked.v1';
+const BLOCK_RADIUS = 30; // m: Meldung gilt für den Abschnitt dieser Strasse, der so nahe am gemeldeten Punkt liegt
+export function userBlocks() {
+  try { return JSON.parse(localStorage.getItem(BLOCK_KEY) || '[]'); } catch { return []; }
+}
+export function addUserBlock(b) {
+  const list = userBlocks().filter(x => !(x.name === b.name && Math.abs(x.lon - b.lon) < 1e-5 && Math.abs(x.lat - b.lat) < 1e-5));
+  list.push({ name: b.name, lon: +b.lon.toFixed(6), lat: +b.lat.toFixed(6), t: Date.now() });
+  try { localStorage.setItem(BLOCK_KEY, JSON.stringify(list)); } catch { /* Speicher gesperrt */ }
+}
+export function clearUserBlocks() { try { localStorage.removeItem(BLOCK_KEY); } catch { /* egal */ } }
+/** Ist dieser Abschnitt gemeldet gesperrt? (gleicher Strassenname und nahe am gemeldeten Punkt) */
+function isBlocked(seg, proj, blocks) {
+  for (const b of blocks) {
+    if ((b.name || '') !== seg.name) continue;
+    const [px, py] = proj.toXY(b.lon, b.lat);
+    for (let k = 1; k < seg.xy.length; k++) {
+      if (pointSegDist(px, py, ...seg.xy[k - 1], ...seg.xy[k]).d <= BLOCK_RADIUS) return true;
+    }
+  }
+  return false;
+}
 
 export function buildGraph(elements, lon0, lat0, when = new Date()) {
   const proj = makeProjection(lon0, lat0);
@@ -223,6 +248,8 @@ export function buildGraph(elements, lon0, lat0, when = new Date()) {
     }
   }
 
+  const blocks = [...overrideBlocked, ...userBlocks()];
+  if (blocks.length) for (const s of segs) if (isBlocked(s, proj, blocks)) { s.fwd = s.bwd = 'ban'; s.reported = true; }
   const edges = [];
   const out = nodes.map(() => []);
   for (const s of segs) {
@@ -283,8 +310,8 @@ function timeSig(elements, when) {
 }
 
 /** Graph für einen anderen Zeitpunkt: derselbe, wenn dort dieselben Fahrverbote gelten, sonst neu aufgebaut. */
-export function graphAt(graph, when) {
-  if (timeSig(graph.elements, when) === graph.timeSig) return graph;
+export function graphAt(graph, when, force = false) {
+  if (!force && timeSig(graph.elements, when) === graph.timeSig) return graph;
   const g = buildGraph(graph.elements, graph.lon0, graph.lat0, when);
   g.radius = graph.radius;
   return g;

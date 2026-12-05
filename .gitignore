@@ -1,3 +1,4 @@
 data/raw/
 tools/sat/*.png
 .claude/settings.local.json
+reports-done.txt

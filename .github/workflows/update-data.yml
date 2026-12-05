@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  issues: write   # gemeldete Fahrverbote schliessen
 
 concurrency:
   group: update-data
@@ -48,6 +49,13 @@ jobs:
         continue-on-error: true
         run: powershell -ExecutionPolicy Bypass -File tools\build-streets.ps1 -Download
 
+      # In der App gemeldete Fahrverbote (Issues mit Label "fahrverbot", nur vom Repo-Besitzer)
+      - name: Gemeldete Fahrverbote
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: powershell -ExecutionPolicy Bypass -File tools\apply-reports.ps1 -Owner '${{ github.repository_owner }}'
+
       # WICHTIG: Die run-Skripte nur mit ASCII-Zeichen schreiben. GitHub speichert sie als UTF-8 ohne BOM,
       # Windows PowerShell 5 liest sie als Windows-1252 – ein "–" oder "Ä" wird dabei zu einem Anführungszeichen
       # und zerbricht das Skript.
@@ -67,8 +75,20 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/parking.json data/garages.json data/garage-info.json data/streets.json data/garage-heights.json data/tarifzonen.geojson data/charging.json data/quartiere.json
+          git add data/parking.json data/garages.json data/garage-info.json data/streets.json data/garage-heights.json data/tarifzonen.geojson data/charging.json data/quartiere.json data/overrides.json
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) { Write-Host 'Keine Aenderungen.'; exit 0 }
           git commit -m "Daten aktualisiert (automatisch)"
           git push
+          if ($LASTEXITCODE -ne 0) { throw 'git push fehlgeschlagen' }
+
+      - name: Uebernommene Meldungen schliessen
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path reports-done.txt)) { exit 0 }
+          foreach ($n in ((Get-Content reports-done.txt -Raw) -split ' ' | Where-Object { $_ })) {
+            gh issue close $n --comment 'Uebernommen: die Strasse ist ab jetzt fuer alle gesperrt (data/overrides.json).'
+          }

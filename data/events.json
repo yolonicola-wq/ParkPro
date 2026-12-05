@@ -1,0 +1,11 @@
+{
+  "_hinweis": "Grossanlaesse, die den Parkdruck rund um einen Ort erhoehen. events: {venue, name, start (lokale Zeit, ISO), end (optional, sonst start + 3 h)}. Wirkung von 2 h vor Beginn bis 1 h nach Ende im Umkreis radius (m). factor < 1 = schwieriger.",
+  "venues": {
+    "hallenstadion": { "name": "Hallenstadion / Messe / Theater 11", "lon": 8.5513, "lat": 47.4116, "radius": 1200, "factor": 0.35 },
+    "letzigrund": { "name": "Stadion Letzigrund", "lon": 8.5040, "lat": 47.3826, "radius": 1200, "factor": 0.35 },
+    "swisslifearena": { "name": "Swiss Life Arena", "lon": 8.4745, "lat": 47.3898, "radius": 1000, "factor": 0.45 },
+    "tonhalle": { "name": "Tonhalle / Kongresshaus", "lon": 8.5352, "lat": 47.3654, "radius": 600, "factor": 0.7 },
+    "opernhaus": { "name": "Opernhaus", "lon": 8.5467, "lat": 47.3650, "radius": 600, "factor": 0.7 }
+  },
+  "events": []
+}

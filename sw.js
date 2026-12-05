@@ -3,11 +3,11 @@
 // - Kartenbibliothek, Kartenstile, Schriften: einmal laden, im Hintergrund auffrischen
 // - Kartenkacheln (Karte + Satellit): aus dem Cache, sobald einmal gesehen (begrenzte Anzahl)
 // - Live-Daten (Belegung, Routing, Suche): nur online – veraltete Live-Daten wären irreführend
-const CACHE = 'parkpro-v28';
+const CACHE = 'parkpro-v29';
 const EXT = 'parkpro-ext-v1';
 const TILES = 'parkpro-tiles-v1';
 const MAX_TILES = 4000; // ca. 60–120 MB, ältere werden verdrängt
-const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/data.js', 'js/geo.js', 'js/planner.js', 'js/streets.js', 'js/conditional.js', 'js/nav.js', 'js/icons.js', 'js/car.js', 'icons/icon-180.png', 'icon.svg', 'manifest.webmanifest'];
+const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/data.js', 'js/geo.js', 'js/planner.js', 'js/streets.js', 'js/conditional.js', 'js/learn.js', 'js/nav.js', 'js/icons.js', 'js/car.js', 'icons/icon-180.png', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));

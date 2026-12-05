@@ -222,3 +222,27 @@ export function quartierFactors(date = new Date()) {
 export function pressureLabel(f) {
   return f < 0.65 ? 'sehr hoch' : f < 0.9 ? 'hoch' : f < 1.2 ? 'durchschnittlich' : f < 1.6 ? 'eher tief' : 'tief';
 }
+
+// ---------------------------------------------------------------- Grossanlässe
+// data/events.json: Stadien, Hallen und Termine. Während eines Anlasses ist rundherum alles voller.
+let eventData = { venues: {}, events: [] };
+export async function loadEvents() {
+  try {
+    const r = await fetch('data/events.json');
+    if (r.ok) eventData = await r.json();
+  } catch { /* ohne Anlässe */ }
+}
+/** Anlässe, die zum Zeitpunkt when am Ort (lon, lat) wirken: [{name, venue, factor}] */
+export function activeEvents(lon, lat, when, data = eventData) {
+  const out = [];
+  for (const ev of data.events || []) {
+    const v = data.venues?.[ev.venue];
+    if (!v) continue;
+    const start = new Date(ev.start), end = ev.end ? new Date(ev.end) : new Date(start.getTime() + 3 * 3600e3);
+    if (when < start.getTime() - 2 * 3600e3 || when > end.getTime() + 3600e3) continue;
+    const dx = (lon - v.lon) * 111320 * Math.cos(lat * Math.PI / 180), dy = (lat - v.lat) * 110540;
+    if (Math.hypot(dx, dy) > (v.radius || 1000)) continue;
+    out.push({ name: ev.name || v.name, venue: v.name, factor: v.factor ?? 0.5 });
+  }
+  return out;
+}

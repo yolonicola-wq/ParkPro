@@ -1,8 +1,9 @@
-import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF, loadCharging, loadChargingStatus, chargingName, loadQuartiere, quartierFactors, pressureLabel, quartiere } from './data.js';
-import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights, graphAt } from './streets.js';
+import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF, loadCharging, loadChargingStatus, chargingName, loadQuartiere, quartierFactors, pressureLabel, quartiere, loadEvents, activeEvents } from './data.js';
+import { recordTrip, applyLearning, tripCount, resetLearning, BAND_TEXT, band } from './learn.js';
+import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights, graphAt, addUserBlock, userBlocks, clearUserBlocks } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, autoPressure, findEntry, worstCase } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
-import { startNavigation, osrmRoute } from './nav.js';
+import { startNavigation, osrmRoute, footRoute } from './nav.js';
 import { icon } from './icons.js';
 import { getParked, clearParked, deadline, fmtClock, icsFor } from './car.js';
 
@@ -27,7 +28,13 @@ function readOpts() {
   if ($('evMode').checked) cats.push(4); // E-Ladeplätze an der Strasse
   const p = $('pressure').value;
   const h = parseFloat($('carHeight').value);
+  // Parkdruck zur Suchzeit (jetzt + Anfahrt oder Termin), angepasst mit eigenen Fahrten und Grossanlässen
+  const when = searchTime();
+  const learned = applyLearning(quartierFactors(when), when);
+  const events = state.dest ? activeEvents(state.dest.lon, state.dest.lat, when) : [];
   return {
+    when, learnInfo: learned.info, events,
+    spotFactor: events.length ? Math.min(...events.map(e => e.factor)) : 1,
     cats,
     duration: +$('duration').value,
     // "Sicher einen Platz": kein Parkhaus, notfalls länger suchen und weiter laufen
@@ -36,13 +43,13 @@ function readOpts() {
     allowGarage: $('allowGarage').checked && !$('sureMode').checked,
     preferFree: $('preferFree').checked,
     evMode: $('evMode').checked,
-    pressure: p === 'auto' ? autoPressure() : p,
+    pressure: p === 'auto' ? autoPressure(when) : p,
     pressureAuto: p === 'auto',
     carHeight: Number.isFinite(h) ? h : null,
     startMode: $('startMode').value,
     garagePenalty: GARAGE_PENALTY,
     priceOf: (g) => garagePrice(g.info, +$('duration').value),
-    qFactors: quartierFactors(),
+    qFactors: learned.factors,
     streetPrice,
   };
 }
@@ -248,7 +255,7 @@ map.on('style.load', () => {
   if (currentStyle === 'dark') tuneDarkStyle();
   if (!map.hasImage('pp-arrow')) map.addImage('pp-arrow', arrowImage(), { pixelRatio: 2 });
   for (const [k, col] of Object.entries(GARAGE_COLORS)) if (!map.hasImage('g-' + k)) map.addImage('g-' + k, badgeImage(col), { pixelRatio: 2 });
-  for (const name of ['walk', 'spots', 'routeSpots', 'garages', 'nav-approach']) {
+  for (const name of ['walk', 'spots', 'routeSpots', 'garages', 'nav-approach', 'walkRoute']) {
     if (!map.getSource(name)) map.addSource(name, { type: 'geojson', data: mapData[name] || empty });
   }
   if (!map.getSource('route')) map.addSource('route', { type: 'geojson', data: mapData.route || empty, lineMetrics: true });
@@ -289,6 +296,12 @@ map.on('style.load', () => {
     },
   });
 
+  // Fussweg vom Parkplatz zum Ziel (nach "Parkiert")
+  map.addLayer({ id: 'walkRoute-casing', type: 'line', source: 'walkRoute', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 9 } });
+  map.addLayer({
+    id: 'walkRoute', type: 'line', source: 'walkRoute', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#2563eb', 'line-width': 5, 'line-dasharray': [1, 1.2] },
+  });
   map.addLayer({
     id: 'routeSpots', type: 'circle', source: 'routeSpots',
     paint: {
@@ -477,7 +490,7 @@ map.on('click', async (e) => {
   if (nav) return;
   const pad = 14; // Fingerbreite
   const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
-  const layers = ['charging', 'garages-plan', 'garages', 'routeSpots', 'spots'].filter(l => map.getLayer(l) && map.getLayoutProperty(l, 'visibility') !== 'none');
+  const layers = ['charging', 'garages-plan', 'garages', 'routeSpots', 'spots', 'route'].filter(l => map.getLayer(l) && map.getLayoutProperty(l, 'visibility') !== 'none');
   const hit = map.queryRenderedFeatures(box, { layers })[0];
   if (hit?.layer.id === 'charging') {
     const st = state.charging[+hit.properties.i];
@@ -494,6 +507,7 @@ map.on('click', async (e) => {
     popup.getElement().querySelector('[data-gnav]')?.addEventListener('click', () => driveToGarage(p.name));
     return;
   }
+  if (hit?.layer.id === 'route') { reportPopup(e.lngLat); return; }
   if (hit) {
     const [lon, lat] = hit.geometry.coordinates;
     const t = spotInfo(+hit.properties.cat, +hit.properties.dauer || 0, lon, lat);
@@ -518,6 +532,53 @@ for (const l of ['charging', 'garages', 'garages-plan', 'spots', 'routeSpots']) 
   map.on('mouseleave', l, () => { map.getCanvas().style.cursor = ''; });
 }
 
+// ---------------------------------------------------------------- Fahrverbot melden
+const REPO = 'yolonicola-wq/ParkPro';
+/** Strassenabschnitt der Suchrunde am angetippten Punkt. */
+function loopSegAt(lon, lat) {
+  const g = state.graph, route = state.result?.loop?.route;
+  if (!g || !route?.length) return null;
+  const [px, py] = g.proj.toXY(lon, lat);
+  let best = null, bd = 40;
+  for (const id of new Set(route.map(eid => g.edges[eid].seg))) {
+    const s = g.segs[id];
+    for (let k = 1; k < s.xy.length; k++) {
+      const d = pointSegDistXY(px, py, s.xy[k - 1], s.xy[k]);
+      if (d < bd) { bd = d; best = s; }
+    }
+  }
+  return best;
+}
+function pointSegDistXY(px, py, [ax, ay], [bx, by]) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
+/** Blase auf der Suchrunde: "Hier darf man nicht durch" – sperrt den Abschnitt sofort für dich, Meldung für alle über GitHub. */
+function reportPopup(lngLat) {
+  const seg = loopSegAt(lngLat.lng, lngLat.lat);
+  if (!seg) return;
+  const name = seg.name || 'Strasse ohne Namen';
+  // Punkt auf der Strasse (Mitte des Abschnitts), nicht der ungenaue Fingertipp
+  const mid = seg.coords[Math.floor(seg.coords.length / 2)];
+  openPopup(lngLat, `<div class="pp"><b>${icon('info', 16)} ${esc(name)}</b><p>Darf man hier nicht durchfahren (Fahrverbot, gesperrt, Baustelle)?</p>
+    <button class="btn primary" data-block>${icon('x', 16)} Fahrverbot melden</button></div>`);
+  popup.getElement().querySelector('[data-block]')?.addEventListener('click', () => {
+    addUserBlock({ name: seg.name || '', lon: mid[0], lat: mid[1] });
+    state.graph = graphAt(state.graph, readOpts().when, true);
+    snapSpots(state.graph, spotsWithin(state.spots, state.dest.lon, state.dest.lat, state.graph.radius + 50));
+    replan(); fitToResult();
+    const body = `Gemeldet in der App am ${new Date().toLocaleDateString('de-CH')}.
+
+parkpro-block: ${JSON.stringify({ name: seg.name || '', lon: +mid[0].toFixed(6), lat: +mid[1].toFixed(6) })}
+
+(Wird bei der nächsten wöchentlichen Aktualisierung für alle gesperrt.)`;
+    const url = `https://github.com/${REPO}/issues/new?` + new URLSearchParams({ title: `Fahrverbot: ${name}`, labels: 'fahrverbot', body });
+    openPopup(lngLat, `<div class="pp"><b>${icon('check', 16)} Für dich gesperrt</b><p>${esc(name)} wird nicht mehr befahren, die Runde ist neu berechnet.</p>
+      <a class="btn" target="_blank" rel="noopener" href="${esc(url)}">${icon('flag', 16)} Für alle melden (GitHub)</a></div>`);
+  });
+}
+
 // ---------------------------------------------------------------- Daten laden
 async function loadChargingAndTariffs() { await loadTariffZones(); return loadCharging(); }
 const dataReady = (async () => {
@@ -528,7 +589,7 @@ const dataReady = (async () => {
     const [info, manual, charging] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo(), loadChargingAndTariffs()]);
     state.charging = charging;
     for (const s of state.spots) if (s.cat === 2) s.high = isHighTariff(s.lon, s.lat); // Hochtarifzone?
-    await loadQuartiere(state.spots); // Quartier pro Parkplatz (Parkdruck)
+    await Promise.all([loadQuartiere(state.spots), loadEvents()]); // Quartier pro Parkplatz (Parkdruck), Grossanlässe
     for (const g of state.garages) {
       // Parkleitsystem zuerst; fehlen dort Preise, ergänzen die recherchierten Angaben (z.B. Helvetiaplatz)
       const pls = g.pls ? info[g.pls] : null;
@@ -749,7 +810,6 @@ function carCardHtml() {
       : `<p class="car-left free-full">Parkzeit abgelaufen seit ${-left} min (${fmtClock(dl.until)})</p>`;
   }
   const where = rec.garage ? `Parkhaus ${esc(rec.garage)}` : esc(dl.label);
-  const walk = `https://www.google.com/maps/dir/?api=1&destination=${rec.lat},${rec.lon}&travelmode=walking`;
   const canRemind = dl.until && dl.until - Date.now() > 12 * 60000;
   return `<div class="plan primary car-card">
     <header><span class="badge">${icon('car', 14)} Mein Auto</span><h3><span>${where}</span></h3></header>
@@ -757,7 +817,7 @@ function carCardHtml() {
     <p class="meta">Parkiert ${since}${dl.disc ? ` · Parkscheibe auf <b class="price">${fmtClock(dl.disc)}</b>` : ''}</p>
     ${dl.disc ? '<p class="note">Regeln der Blauen Zone (Mittag bis 14.30, abends bis 9 Uhr) sind berücksichtigt, Feiertage nicht. Signale vor Ort gehen vor.</p>' : ''}
     <div class="actions">
-      <a class="btn primary" href="${esc(walk)}" target="_blank" rel="noopener">${icon('walk', 18)} Zum Auto</a>
+      <button class="btn primary" data-act="car-walk">${icon('walk', 18)} Zum Auto</button>
       ${canRemind ? `<button class="btn" data-act="car-ics">${icon('info', 16)} Erinnerung in Kalender</button>` : ''}
       <button class="btn" data-act="car-show">${icon('pin', 16)} Auf Karte</button>
       <button class="btn" data-act="car-done">${icon('check', 16)} Auto abgeholt</button>
@@ -1293,16 +1353,21 @@ function renderResult() {
   }
   renderGarages();
 
-  let pressureTxt = opts.pressureAuto ? `${opts.pressure} (automatisch nach Tageszeit)` : opts.pressure;
+  let pressureTxt = opts.pressureAuto ? `${opts.pressure} (automatisch für ${hhmm(opts.when)})` : opts.pressure;
   // Quartier am Ziel: Parkdruck aus Einwohnern/Beschäftigten pro Parkplatz
   const nearQ = spotsWithin(state.spots, dest.lon, dest.lat, 200).find(s => s.q >= 0)?.q;
   if (nearQ != null && opts.qFactors) {
     pressureTxt += `; Quartier ${quartiere[nearQ].n}: Parkdruck ${pressureLabel(opts.qFactors[nearQ])} (${quartiere[nearQ].pop.toLocaleString('de-CH')} Einwohner, ${quartiere[nearQ].jobs.toLocaleString('de-CH')} Beschäftigte, ${quartiere[nearQ].spots.toLocaleString('de-CH')} Parkplätze)`;
   }
+  // Was die eigenen Fahrten an der Schätzung ändern
+  const li = nearQ != null ? opts.learnInfo?.get(nearQ) : null;
+  const learnTxt = li ? `Aus ${li.n} eigenen Fahrt${li.n === 1 ? '' : 'en'} in ${esc(quartiere[nearQ].n)}${li.sameBand ? ` (${BAND_TEXT[band(opts.when)]})` : ''} gelernt: ${Math.abs(li.m - 1) < 0.05 ? 'wie geschätzt' : li.m > 1 ? `leichter als geschätzt (+${Math.round((li.m - 1) * 100)} %)` : `schwieriger als geschätzt (−${Math.round((1 - li.m) * 100)} %)`}` : '';
+  const eventTxt = opts.events.length ? `${opts.events.map(e => esc(e.name)).join(', ')} – rundherum ist es voller als sonst` : '';
   applySpotStyle();
   let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span>
     <button class="icon-btn" data-act="clear" aria-label="Ziel entfernen, zurück zur Karte">${icon('x', 18)}</button></h2>`;
   html += apptBlock(r); // nur wenn "Ankunft am Ziel bis" gesetzt ist
+  if (eventTxt) html += `<div class="callout event">${icon('flag', 16)}<span><b>Grossanlass:</b> ${eventTxt}</span></div>`;
 
   // Plan A
   if (!opts.cats.length) {
@@ -1345,6 +1410,7 @@ function renderResult() {
         <ul>
           <li>Runde ${fmtDist(loop.dist)}, ≈ ${fmtMin(loop.driveTime)} Fahrt, ${loop.spotsPassed} passende Plätze${loop.reused ? `, ${loop.reused}× doppelt (unvermeidbar)` : ', keine doppelten Wege'}</li>
           <li>Parkdruck: ${esc(pressureTxt)}</li>
+          ${learnTxt ? `<li>${learnTxt}</li>` : ''}
           ${state.graph.timedNames?.length ? `<li>Zeitliche Fahrverbote um ${hhmm(state.graph.when)} beachtet: ${state.graph.timedNames.slice(0, 4).map(esc).join(', ')}${state.graph.timedNames.length > 4 ? ' …' : ''}</li>` : ''}
           <li>Chance ist geschätzt – Live-Belegung gibt es für Strassenparkplätze (noch) nicht.</li>
           <li>Parkplätze: Stand ${parkingStand ? new Date(parkingStand).toLocaleDateString('de-CH') : 'unbekannt'} (Stadt Zürich)</li>
@@ -1354,6 +1420,16 @@ function renderResult() {
   }
 
   // Plan B / C – kompakt: Belegung, Fussweg, Preis. Alles andere unter ⓘ.
+  // Was kostet die Strasse auf der Suchrunde? (zum Vergleich in der Parkhaus-Karte)
+  const streetCosts = loop?.route.length ? [
+    ...(loop.byCat?.[0] || loop.byCat?.[1] || loop.byCat?.[4] ? [0] : []),
+    ...paidOnLoop.map(sp => streetPrice(opts.duration, sp.high)),
+  ] : [];
+  const streetTxt = streetCosts.length ? (() => {
+    const lo = Math.min(...streetCosts), hi = Math.max(...streetCosts);
+    const f = (x) => (x === 0 ? 'gratis' : `CHF ${fmtChf(x)}`);
+    return lo === hi ? f(lo) : `${f(lo)}–${hi === 0 ? 'gratis' : fmtChf(hi)}`;
+  })() : '';
   const garageCard = (g, badge, primary) => {
     const s = garageState(g);
     const cls = { ok: 'free-ok', low: 'free-low', full: 'free-full' }[s.state] || '';
@@ -1364,7 +1440,7 @@ function renderResult() {
       <div class="g-facts">
         <span class="${cls}">${esc(s.text)}</span>
         <span>${icon('walk', 15)}${walkMin(g.walk)} min · ${fmtDist(g.walk)}</span>
-        <span>${g.price != null ? `<b class="price">${g.price === 0 ? 'gratis' : `CHF ${fmtChf(g.price)}`}</b>` : 'Preis ?'}</span>
+        <span>${g.price != null ? `<b class="price">${g.price === 0 ? 'gratis' : `CHF ${fmtChf(g.price)}`}</b>` : 'Preis ?'}${streetTxt ? `<small class="cmp"> · Strasse ${streetTxt}</small>` : ''}</span>
         ${g.elektro && opts.evMode ? `<span>${icon('bolt', 15)}${g.elektro}</span>` : ''}
       </div>
       ${g.info?.kunden ? `<p class="meta free-low">Nur für Kunden</p>` : ''}
@@ -1440,6 +1516,10 @@ async function startNav(simulate) {
     replanLoop,
     spotAt,
     duration: readOpts().duration,
+    onTrip: ({ found, searchSecs }) => {
+      const q = spotsWithin(state.spots, state.dest.lon, state.dest.lat, 200).find(s => s.q >= 0)?.q;
+      recordTrip({ q: q ?? -1, time: Date.now(), predicted: r.loop.pFound, found, searchSecs });
+    },
     onExit: ({ parked } = {}) => {
       nav = null;
       if (simulate) { Object.assign(state, keep); if (!parked) replan(); } // Testfahrt-Anfahrt nicht behalten
@@ -1517,11 +1597,28 @@ $('results').addEventListener('click', (e) => {
   if (act === 'ginfo') openGarageSheet(e.target.closest('[data-name]').dataset.name);
   if (act === 'gnav') driveToGarage(e.target.closest('[data-name]').dataset.name);
   if (act === 'car-ics') downloadReminder();
-  if (act === 'car-done') { clearParked(); renderHome(); setSheet(0); }
+  if (act === 'car-done') { clearParked(); setData('walkRoute', empty); renderHome(); setSheet(0); }
+  if (act === 'car-walk') walkToCar();
   if (act === 'car-show') { const r = getParked(); if (r) map.flyTo({ center: [r.lon, r.lat], zoom: 17, duration: reduceMotion.matches ? 0 : 800 }); }
   if (act === 'nav') startNav(false);
   if (act === 'sim') startNav(true);
 });
+
+/** Fussweg vom Standort zum parkierten Auto – in der App, ohne Google Maps. */
+async function walkToCar() {
+  const car = getParked();
+  if (!car) return;
+  status('Suche Fussweg zum Auto …');
+  const pos = await getPosition();
+  if (!pos) { status('Standort nicht verfügbar – das Auto ist auf der Karte markiert', { ms: 3500 }); map.flyTo({ center: [car.lon, car.lat], zoom: 17 }); return; }
+  try {
+    const w = await footRoute(pos, car);
+    setData('walkRoute', { type: 'Feature', geometry: { type: 'LineString', coordinates: w.coords }, properties: {} });
+    const lons = w.coords.map(c => c[0]), lats = w.coords.map(c => c[1]);
+    map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: { top: 140, bottom: 280, left: 40, right: 40 }, maxZoom: 17, duration: reduceMotion.matches ? 0 : 800 });
+    status(`Zum Auto: ${walkMin(w.dist)} min · ${fmtDist(w.dist)} zu Fuss`, { ms: 6000 });
+  } catch { status('Fussweg nicht verfügbar', { error: true, ms: 3000 }); }
+}
 
 // ---------------------------------------------------------------- UI-Ereignisse
 // Fussweg in Metern und Minuten (~80 m pro Minute), damit man sich's vorstellen kann
@@ -1577,7 +1674,22 @@ $('qpWalk').addEventListener('change', () => $('maxWalk').dispatchEvent(new Even
 
 // Einstellungsfenster (iOS-Sheet): "Alle Einstellungen" öffnet es, "Fertig", Tippen daneben oder Esc schliesst es.
 const dlg = $('settingsSheet');
-$('openSettings').addEventListener('click', () => { setPop(false); dlg.showModal(); });
+$('openSettings').addEventListener('click', () => { setPop(false); renderLearnInfo(); dlg.showModal(); });
+function renderLearnInfo() {
+  const n = tripCount(), b = userBlocks().length;
+  $('learnInfo').textContent = n ? `${n} Fahrt${n === 1 ? '' : 'en'} gespeichert – die Chance ist an deine Erfahrung angepasst. Bleibt auf dem Gerät.` : 'Nach jedem „Parkiert“ passt ParkPro die Chance an deine Erfahrung an. Bleibt auf dem Gerät.';
+  $('blockInfo').textContent = b ? `${b} Strasse${b === 1 ? '' : 'n'} von dir gesperrt.` : 'Tippe auf die Suchrunde, um eine gesperrte Strasse zu melden.';
+  $('resetLearn').disabled = !n; $('resetBlocks').disabled = !b;
+}
+$('resetLearn').addEventListener('click', () => { resetLearning(); renderLearnInfo(); if (state.graph) replan(); });
+$('resetBlocks').addEventListener('click', () => {
+  clearUserBlocks(); renderLearnInfo(); closePopup();
+  if (state.graph && state.dest) {
+    state.graph = graphAt(state.graph, readOpts().when, true);
+    snapSpots(state.graph, spotsWithin(state.spots, state.dest.lon, state.dest.lat, state.graph.radius + 50));
+    replan();
+  }
+});
 $('settingsDone').addEventListener('click', () => closeSheet(dlg));
 // ---------------------------------------------------------------- Bottom Sheet (Handy)
 // Drei Rasthöhen wie ein iOS-Sheet: klein / mittel / gross. Ziehen am Griff oder Tippen zum Wechseln.

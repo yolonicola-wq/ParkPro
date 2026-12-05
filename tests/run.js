@@ -1,8 +1,10 @@
 // ParkPro – Tests der Kernlogik. Öffnen: http://localhost:8080/test.html (läuft im Browser, kein Node nötig).
 import { streetPrice, garagePrice, loadTariffZones, isHighTariff, loadParking, loadQuartiere, quartierFactors, spotsWithin } from '../js/data.js';
 import { discTime, blueZoneUntil, deadline } from '../js/car.js';
-import { loadStreetGraph, snapSpots, nearestNode, graphAt } from '../js/streets.js';
+import { loadStreetGraph, snapSpots, nearestNode, graphAt, addUserBlock, clearUserBlocks } from '../js/streets.js';
 import { conditionActive, conditionalValue, isHoliday } from '../js/conditional.js';
+import { applyLearning, band } from '../js/learn.js';
+import { activeEvents } from '../js/data.js';
 import { evaluateSegments, planSearchLoop, PRESSURE, findEntry } from '../js/planner.js';
 import { osrmRoute } from '../js/nav.js';
 import { haversine } from '../js/geo.js';
@@ -190,6 +192,51 @@ section('Zeitliche Fahrverbote');
   }
   const tr = d.restrictions.filter(r => typeof r[4] === 'string');
   check(`Zeitliche Abbiegeverbote übernommen (${tr.length})`, tr.length >= 2);
+}
+
+section('Lernen aus eigenen Fahrten');
+{
+  const base = [1, 1, 1];
+  const mk = (q, found, predicted, day, h) => ({ q, found, predicted, time: at(day, h).getTime(), b: band(at(day, h)) });
+  eq('ohne Fahrten unverändert', applyLearning(base, at(7, 12), []).factors, base);
+  // Quartier 0: 5× am Werktag tagsüber gefunden, obwohl nur 40 % vorhergesagt → leichter
+  const easy = Array.from({ length: 5 }, () => mk(0, true, 0.4, 7, 10));
+  const r1 = applyLearning(base, at(8, 11), easy);
+  check('oft gefunden → Faktor steigt', r1.factors[0] > 1.5, String(r1.factors[0]));
+  check('anderes Quartier kaum betroffen', Math.abs(r1.factors[1] - 1) < 0.3, String(r1.factors[1]));
+  eq('Info: 5 Fahrten im Quartier', r1.info.get(0)?.n, 5);
+  // Quartier 1: abends 4× nicht gefunden bei 80 % → schwieriger
+  const hard = Array.from({ length: 4 }, () => mk(1, false, 0.8, 7, 21));
+  const r2 = applyLearning(base, at(8, 21), hard);
+  check('nie gefunden → Faktor sinkt', r2.factors[1] < 0.7, String(r2.factors[1]));
+  const r3 = applyLearning(base, at(8, 11), hard);
+  check('anderes Tageszeit-Band: nur halb so stark', r3.factors[1] > r2.factors[1] && r3.factors[1] < 1, String(r3.factors[1]));
+  check('Faktor begrenzt (eine Fahrt kippt nichts)', applyLearning(base, at(8, 11), [mk(2, false, 0.99, 7, 10)]).factors[2] > 0.6);
+}
+
+section('Grossanlässe');
+{
+  const data = { venues: { h: { name: 'Hallenstadion', lon: 8.5513, lat: 47.4116, radius: 1200, factor: 0.35 } },
+    events: [{ venue: 'h', name: 'Konzert', start: '2026-12-07T20:00' }] };
+  eq('während des Anlasses in der Nähe', activeEvents(8.552, 47.412, at(7, 21), data).length, 1);
+  eq('2 h vorher schon', activeEvents(8.552, 47.412, at(7, 18, 30), data).length, 1);
+  eq('am Nachmittag nicht', activeEvents(8.552, 47.412, at(7, 15), data).length, 0);
+  eq('weit weg nicht', activeEvents(8.54, 47.37, at(7, 21), data).length, 0);
+}
+
+section('Gemeldete Fahrverbote');
+{
+  const dest = { lon: 8.5329, lat: 47.3701 };
+  localStorage.removeItem('parkpro.blocked.v1');
+  const g0 = await loadStreetGraph(dest.lon, dest.lat, 500, at(7, 12));
+  const seg = g0.segs.find(s => s.name && g0.edges.some(e => e.seg === s.id) && s.coords.length >= 2);
+  const mid = seg.coords[Math.floor(seg.coords.length / 2)];
+  addUserBlock({ name: seg.name, lon: mid[0], lat: mid[1] });
+  const g1 = graphAt(g0, at(7, 12), true);
+  check(`${seg.name}: nach Meldung nicht mehr befahrbar`, !g1.edges.some(e => e.seg === seg.id) && g1.segs[seg.id].reported);
+  check('andere Strassen bleiben befahrbar', g1.edges.length > g0.edges.length * 0.9);
+  clearUserBlocks();
+  check('zurücksetzen gibt die Strasse frei', graphAt(g1, at(7, 12), true).edges.some(e => e.seg === seg.id));
 }
 
 check('Drucktabelle vollständig', ['tief', 'mittel', 'hoch'].every(k => PRESSURE[k]));
