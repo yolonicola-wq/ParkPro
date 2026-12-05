@@ -126,7 +126,8 @@ export function evaluateSegments(graph, dest, opts) {
       if (!spotAllowed(sp, opts)) return;
       const walk = spotWalk(graph, wc, s, s.spotOff[i], sp, dest);
       if (walk > opts.maxWalk) return;
-      const p = pTable[sp.cat];
+      // Quartier-Faktor: in gefragten Quartieren seltener frei, in ruhigen öfter
+      const p = Math.min(0.5, pTable[sp.cat] * (opts.qFactors && sp.q >= 0 ? opts.qFactors[sp.q] : 1));
       logNone += Math.log(1 - p); pSum += p; wSum += p * walk; maxW = Math.max(maxW, walk);
       if (sp.cat === 2) xSum += p * paidPenaltyFor(sp);
       ok.push(sp);

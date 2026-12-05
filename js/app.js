@@ -1,4 +1,4 @@
-import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF, loadCharging, loadChargingStatus, chargingName } from './data.js';
+import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF, loadCharging, loadChargingStatus, chargingName, loadQuartiere, quartierFactors, pressureLabel, quartiere } from './data.js';
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
@@ -40,6 +40,7 @@ function readOpts() {
     startMode: $('startMode').value,
     garagePenalty: GARAGE_PENALTY,
     priceOf: (g) => garagePrice(g.info, +$('duration').value),
+    qFactors: quartierFactors(),
     streetPrice,
   };
 }
@@ -502,6 +503,7 @@ const dataReady = (async () => {
     const [info, manual, charging] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo(), loadChargingAndTariffs()]);
     state.charging = charging;
     for (const s of state.spots) if (s.cat === 2) s.high = isHighTariff(s.lon, s.lat); // Hochtarifzone?
+    await loadQuartiere(state.spots); // Quartier pro Parkplatz (Parkdruck)
     for (const g of state.garages) {
       // Parkleitsystem zuerst; fehlen dort Preise, ergänzen die recherchierten Angaben (z.B. Helvetiaplatz)
       const pls = g.pls ? info[g.pls] : null;
@@ -1007,7 +1009,12 @@ function renderResult() {
   }
   renderGarages();
 
-  const pressureTxt = opts.pressureAuto ? `${opts.pressure} (automatisch nach Tageszeit)` : opts.pressure;
+  let pressureTxt = opts.pressureAuto ? `${opts.pressure} (automatisch nach Tageszeit)` : opts.pressure;
+  // Quartier am Ziel: Parkdruck aus Einwohnern/Beschäftigten pro Parkplatz
+  const nearQ = spotsWithin(state.spots, dest.lon, dest.lat, 200).find(s => s.q >= 0)?.q;
+  if (nearQ != null && opts.qFactors) {
+    pressureTxt += `; Quartier ${quartiere[nearQ].n}: Parkdruck ${pressureLabel(opts.qFactors[nearQ])} (${quartiere[nearQ].pop.toLocaleString('de-CH')} Einwohner, ${quartiere[nearQ].jobs.toLocaleString('de-CH')} Beschäftigte, ${quartiere[nearQ].spots.toLocaleString('de-CH')} Parkplätze)`;
+  }
   applySpotStyle();
   let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span>
     <button class="icon-btn" data-act="clear" aria-label="Ziel entfernen, zurück zur Karte">${icon('x', 18)}</button></h2>`;
@@ -1232,6 +1239,6 @@ mapReady.then(() => { if (!state.dest) { renderHome(); if (getParked()) setSheet
 $('maxWalkOut').textContent = `${$('maxWalk').value} m`;
 updateSummary();
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }

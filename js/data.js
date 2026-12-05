@@ -174,3 +174,51 @@ export function chargingName(st) {
   const looksLikeCode = !n || !/[a-zäöü]{3}/i.test(n) || /^[A-Z]{2}\*/.test(n);
   return looksLikeCode ? (st.a || st.op || 'Ladestation') : n;
 }
+
+// ---------------------------------------------------------------- Parkdruck pro Quartier
+// Nachfrage = Einwohner und Beschäftigte (je nach Tageszeit gewichtet) / Anzahl öffentlicher Parkplätze im Quartier.
+// Relativ zum Median aller Quartiere ergibt das einen Faktor für die Wahrscheinlichkeit, einen freien Platz zu finden.
+export let quartiere = [];
+export async function loadQuartiere(spots) {
+  try {
+    const res = await fetch('data/quartiere.json');
+    if (!res.ok) return;
+    quartiere = (await res.json()).q.map(q => {
+      const xs = q.rings.flat().map(p => p[0]), ys = q.rings.flat().map(p => p[1]);
+      return { ...q, bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], spots: 0 };
+    });
+    for (const s of spots) {
+      s.q = -1;
+      for (let i = 0; i < quartiere.length; i++) {
+        const z = quartiere[i], b = z.bbox;
+        if (s.lon < b[0] || s.lon > b[2] || s.lat < b[1] || s.lat > b[3]) continue;
+        if (z.rings.some(r => inRing(s.lon, s.lat, r))) { s.q = i; z.spots++; break; }
+      }
+    }
+  } catch { quartiere = []; }
+}
+
+/** Gewichte Einwohner / Beschäftigte nach Wochentag und Uhrzeit. */
+function demandWeights(date) {
+  const h = date.getHours(), d = date.getDay();
+  if (d === 0) return [0.9, 0.1];                       // Sonntag
+  if (d === 6) return h >= 9 && h < 18 ? [0.8, 0.35] : [1, 0.1];
+  if (h >= 8 && h < 18) return [0.35, 1];               // Werktag tagsüber: Pendler
+  if (h >= 18 && h < 23) return [1, 0.25];              // Abend: Anwohner zu Hause
+  return [1, 0.05];                                     // Nacht
+}
+
+/** Faktoren pro Quartier (Index wie quartiere[]): >1 = leichter, <1 = schwieriger als im Stadtschnitt. */
+export function quartierFactors(date = new Date()) {
+  if (!quartiere.length) return null;
+  const [wR, wJ] = demandWeights(date);
+  const ratio = quartiere.map(z => (z.pop * wR + z.jobs * wJ) / Math.max(z.spots, 80));
+  const sorted = [...ratio].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)] || 1;
+  return ratio.map(r => Math.max(0.45, Math.min(2.2, Math.pow(r / median, -0.6))));
+}
+
+/** Text zum Parkdruck eines Quartiers aus seinem Faktor. */
+export function pressureLabel(f) {
+  return f < 0.65 ? 'sehr hoch' : f < 0.9 ? 'hoch' : f < 1.2 ? 'durchschnittlich' : f < 1.6 ? 'eher tief' : 'tief';
+}
