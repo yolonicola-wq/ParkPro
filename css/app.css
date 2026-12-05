@@ -766,3 +766,31 @@ button.stat.on .stat-ic { color: var(--accent); opacity: 1; }
 .tune-row .row-line { display: flex; justify-content: space-between; margin-bottom: 2px; }
 .tune-row output { font-weight: 700; color: var(--accent); white-space: nowrap; }
 .tune-row input[type=range] { width: 100%; min-height: var(--tap); }
+
+/* ---------- Handy-Feinschliff: nichts überlappt, auch bei grosser Schrift ---------- */
+.quick { min-width: 0; }
+.quick .chips { min-width: 0; }
+.quick .chip { overflow: hidden; text-overflow: ellipsis; padding: 0 9px; }
+.quick .chip i { flex: none; }
+.stat { padding-right: 16px; min-width: 0; }
+.stat b, .stat span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat span { display: block; }
+.stat-ic { top: 5px; right: 5px; width: 11px; height: 11px; }
+.appt.compact { padding: 4px 4px 4px 12px; margin: 10px 0 0; }
+.appt.compact .appt-in span { color: var(--muted); }
+/* Abfahrtszeit: schlanke, aufklappbare Zeile */
+details.appt { padding: 6px 6px 6px 12px; }
+details.appt > summary { list-style: none; display: flex; align-items: center; gap: 10px; cursor: pointer; }
+details.appt > summary::-webkit-details-marker { display: none; }
+details.appt > summary > .ic { color: var(--accent); flex: none; }
+.appt-main { flex: 1; min-width: 0; display: grid; }
+.appt-main b { font-size: 1.02rem; }
+.appt-main span { font-size: .8rem; color: var(--muted); }
+details.appt .appt-out { margin: 8px 6px 4px 0; }
+div.appt { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; }
+div.appt .appt-note { flex: 1; margin: 0; }
+.qp-time input[type=time] {
+  flex: none; font: inherit; font-size: 1rem; font-weight: 600; color: var(--fg); background: var(--bg); border: 1px solid var(--border);
+  border-radius: 10px; padding: 4px 8px; min-height: 38px; color-scheme: light dark;
+}
+.stat span .ic { vertical-align: -1px; }

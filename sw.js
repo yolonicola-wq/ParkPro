@@ -3,14 +3,14 @@
 // - Kartenbibliothek, Kartenstile, Schriften: einmal laden, im Hintergrund auffrischen
 // - Kartenkacheln (Karte + Satellit): aus dem Cache, sobald einmal gesehen (begrenzte Anzahl)
 // - Live-Daten (Belegung, Routing, Suche): nur online – veraltete Live-Daten wären irreführend
-const CACHE = 'parkpro-v22';
+const CACHE = 'parkpro-v23';
 const EXT = 'parkpro-ext-v1';
 const TILES = 'parkpro-tiles-v1';
 const MAX_TILES = 4000; // ca. 60–120 MB, ältere werden verdrängt
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/data.js', 'js/geo.js', 'js/planner.js', 'js/streets.js', 'js/nav.js', 'js/icons.js', 'js/car.js', 'icons/icon-180.png', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   const keep = new Set([CACHE, EXT, TILES]);
@@ -53,8 +53,10 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
   if (url.origin === location.origin) {
+    // Immer beim Server nachfragen (304 ist billig) – sonst mischt der Browser-Cache neue HTML mit alter CSS
+    const req = e.request.mode === 'navigate' ? new Request(e.request.url, { cache: 'no-cache' }) : new Request(e.request, { cache: 'no-cache' });
     e.respondWith(
-      fetch(e.request).then(res => {
+      fetch(req).then(res => {
         const copy = res.clone();
         caches.open(CACHE).then(c => c.put(e.request, copy));
         return res;

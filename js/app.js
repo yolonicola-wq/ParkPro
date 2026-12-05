@@ -1173,22 +1173,21 @@ function apptPlan(r) {
   return { at, wc, drive, leave: new Date(at - total * 1000) };
 }
 function apptBlock(r) {
+  // Die Uhrzeit wird im Optionen-Panel gesetzt ("Ankunft am Ziel bis"); hier nur das Ergebnis, schlank.
   const p = apptPlan(r);
-  const input = `<label class="appt-in">${icon('calendar', 17)}<span>Termin um</span>
-    <input type="time" id="apptTime" value="${state.appt || ''}" aria-label="Uhrzeit des Termins">
-    ${state.appt ? `<button class="icon-btn sm" data-act="appt-clear" aria-label="Termin entfernen">${icon('x', 15)}</button>` : ''}</label>`;
-  if (!p) return `<div class="appt">${input}</div>`;
-  if (p.none) return `<div class="appt">${input}<p class="appt-note">Ohne Suchrunde und ohne Parkhaus lässt sich keine Zeit berechnen.</p></div>`;
+  if (!p) return '';
+  const x = `<button class="icon-btn sm" data-act="appt-clear" aria-label="Ankunftszeit entfernen">${icon('x', 15)}</button>`;
+  if (p.none) return `<div class="appt"><p class="appt-note">Ankunft bis ${state.appt}: ohne Suchrunde und Parkhaus nicht berechenbar.</p>${x}</div>`;
   const late = p.leave < Date.now();
   const what = p.drive != null ? 'Losfahren' : 'Beim Start der Suchrunde';
   const parts = [p.drive != null ? `Fahrt ${fmtMin(p.drive)}` : null, `Suche + Weg bis ${fmtMin(p.wc.secs)}`, `${APPT_BUFFER / 60} min Puffer`].filter(Boolean);
   const note = p.wc.guaranteed
     ? `${icon('shield', 14)}Garantiert: findest du auf der Runde nichts, reicht es noch ins Parkhaus.`
     : `${icon('info', 14)}Ohne Parkhaus keine Garantie – Zeit reicht für zwei Runden (Chance pro Runde ≈ ${Math.round((r.loop?.pFound ?? 0) * 100)} %).`;
-  return `<div class="appt${late ? ' late' : ''}">${input}
-    <div class="appt-out"><b>${late ? `Zu knapp – ${what.toLowerCase()} sofort` : `${what} um ${hhmm(p.leave)}`}</b>
-      <span>${parts.join(' · ')}${p.drive == null ? ' · Standort fehlt für die Anfahrt' : ''}</span>
-      <small>${note}</small></div></div>`;
+  return `<details class="appt${late ? ' late' : ''}"><summary>${icon('clock', 17)}
+      <span class="appt-main"><b>${late ? `Zu knapp – ${what.toLowerCase()} sofort` : `${what} um ${hhmm(p.leave)}`}</b><span>Ankunft bis ${state.appt}</span></span>${x}</summary>
+    <div class="appt-out"><span>${parts.join(' · ')}${p.drive == null ? ' · Standort fehlt für die Anfahrt' : ''}</span>
+      <small>${note}</small></div></details>`;
 }
 
 // ---------------------------------------------------------------- Kennzahlen antippen -> direkt anpassen
@@ -1265,7 +1264,7 @@ function renderResult() {
   applySpotStyle();
   let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span>
     <button class="icon-btn" data-act="clear" aria-label="Ziel entfernen, zurück zur Karte">${icon('x', 18)}</button></h2>`;
-  html += apptBlock(r);
+  html += apptBlock(r); // nur wenn "Ankunft am Ziel bis" gesetzt ist
 
   // Plan A
   if (!opts.cats.length) {
@@ -1292,8 +1291,8 @@ function renderResult() {
       <header><span class="badge">Plan A</span><h3>Suchrunde${opts.sure ? ` <span class="sure-tag">${icon('shield', 13)}sicher</span>` : ''}</h3><span class="plan-sub">${fmtDist(loop.dist)} · ${fmtMin(loop.driveTime)}</span></header>
       <div class="stats" role="group" aria-label="Kennzahlen – antippen zum Anpassen">
         ${statBtn('chance', `<b>${freeTxt} frei</b><span>${chance} % Chance</span>`)}
-        ${statBtn('time', opts.sure ? `<b>≤ ${fmtMin(loop.driveTime)}</b><span>Runde</span>` : `<b>${fmtMin(loop.expectedTotal)}</b><span>Suche + Weg</span>`)}
-        ${statBtn('walk', `<b>≤ ${walkMin(loop.maxWalk)} min</b><span>${fmtDist(loop.maxWalk)} zu Fuss</span>`)}
+        ${statBtn('time', opts.sure ? `<b>≤ ${fmtMin(loop.driveTime)}</b><span>Runde</span>` : `<b>${fmtMin(loop.expectedTotal)}</b><span>bis am Ziel</span>`)}
+        ${statBtn('walk', `<b>≤ ${walkMin(loop.maxWalk)} min</b><span>${icon('person', 12)} ${fmtDist(loop.maxWalk)}</span>`)}
       </div>
       ${tunePanel(opts)}
       <div class="mixes" aria-label="Parkplätze auf der Runde">${mix}</div>
@@ -1325,7 +1324,7 @@ function renderResult() {
         <button class="icon-btn" data-act="ginfo" data-name="${esc(g.name)}" aria-label="Alle Infos zu ${esc(g.name)}">${icon('info', 20)}</button></header>
       <div class="g-facts">
         <span class="${cls}">${esc(s.text)}</span>
-        <span>${icon('walk', 15)}${fmtDist(g.walk)}</span>
+        <span>${icon('walk', 15)}${walkMin(g.walk)} min · ${fmtDist(g.walk)}</span>
         <span>${g.price != null ? `<b class="price">${g.price === 0 ? 'gratis' : `CHF ${fmtChf(g.price)}`}</b>` : 'Preis ?'}</span>
         ${g.elektro && opts.evMode ? `<span>${icon('bolt', 15)}${g.elektro}</span>` : ''}
       </div>
@@ -1467,16 +1466,15 @@ function spotAt(pos) {
   return best;
 }
 
-// Termin-Uhrzeit: neu rechnen, sobald sie gesetzt ist
-$('results').addEventListener('change', (e) => {
-  if (e.target.id !== 'apptTime') return;
-  state.appt = e.target.value || null;
-  renderResult();
+// "Ankunft am Ziel bis" (Optionen-Panel): Abfahrtszeit neu rechnen
+$('apptTime').addEventListener('change', () => {
+  state.appt = $('apptTime').value || null;
+  if (state.result) renderResult();
 });
 $('results').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'clear') clearDestination();
-  if (act === 'appt-clear') { state.appt = null; renderResult(); }
+  if (act === 'appt-clear') { e.preventDefault(); state.appt = null; $('apptTime').value = ''; renderResult(); }
   if (act === 'ginfo') openGarageSheet(e.target.closest('[data-name]').dataset.name);
   if (act === 'gnav') driveToGarage(e.target.closest('[data-name]').dataset.name);
   if (act === 'car-ics') downloadReminder();
