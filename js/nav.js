@@ -480,6 +480,7 @@ export function startNavigation(ctx) {
     // Lernen: hat die geplante Runde gereicht? (direkte Fahrt ins Parkhaus zählt nicht)
     if (ctx.loop && !ctx.simulate) ctx.onTrip?.({ found: s.mode !== 'garage' && !s.failedFirst, searchSecs: s.loopStart ? Math.round((Date.now() - s.loopStart) / 1000) : 0 });
     speak('Gut parkiert!');
+    buzz([30, 60, 140]); // fühlbare Bestätigung
     const walkHtml = (m) => `<p class="walk-sum">${svg('walk', 20)}<b>${Math.max(1, Math.round(m / 1.3 / 60))} min</b><span>${Math.round(m / 10) * 10} m zu Fuss zum Ziel</span></p>`;
     showSheet(`${svg('check-circle', 24)} Parkiert`, `<div id="walkSum">${walkHtml(walk)}</div>${hint}
       <button class="btn primary big" data-act="stop">Fertig</button>`);

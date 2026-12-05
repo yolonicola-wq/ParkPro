@@ -246,3 +246,17 @@ export function activeEvents(lon, lat, when, data = eventData) {
   }
   return out;
 }
+
+/** Anlässe, die gerade laufen oder in den nächsten `hours` Stunden beginnen: [{name, venue, start, lon, lat, now}] */
+export function upcomingEvents(now = Date.now(), hours = 12, data = eventData) {
+  const out = [];
+  for (const ev of data.events || []) {
+    const v = data.venues?.[ev.venue];
+    if (!v) continue;
+    const start = new Date(ev.start).getTime();
+    const end = ev.end ? new Date(ev.end).getTime() : start + 3 * 3600e3;
+    if (end < now || start > now + hours * 3600e3) continue;
+    out.push({ name: ev.name, venue: v.name, start, lon: v.lon, lat: v.lat, now: start <= now });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
