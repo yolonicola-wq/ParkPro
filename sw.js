@@ -3,7 +3,7 @@
 // - Kartenbibliothek, Kartenstile, Schriften: einmal laden, im Hintergrund auffrischen
 // - Kartenkacheln (Karte + Satellit): aus dem Cache, sobald einmal gesehen (begrenzte Anzahl)
 // - Live-Daten (Belegung, Routing, Suche): nur online – veraltete Live-Daten wären irreführend
-const CACHE = 'parkpro-v13';
+const CACHE = 'parkpro-v14';
 const EXT = 'parkpro-ext-v1';
 const TILES = 'parkpro-tiles-v1';
 const MAX_TILES = 4000; // ca. 60–120 MB, ältere werden verdrängt

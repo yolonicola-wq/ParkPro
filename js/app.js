@@ -195,7 +195,11 @@ function setData(name, data) {
   mapData[name] = data;
   map.getSource(name)?.setData(data);
 }
-map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'top-right');
+// Kompass nur zeigen, wenn die Karte gedreht oder geneigt ist (wie Google Maps); Tippen = Norden oben
+const updateCompass = () => document.body.classList.toggle('map-rotated', Math.abs(map.getBearing()) > 0.5 || map.getPitch() > 1);
+map.on('rotate', updateCompass); map.on('pitch', updateCompass); map.on('load', updateCompass);
+if (location.hostname === 'localhost') window.__map = map; // nur für lokale Tests
 map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: true }), 'top-right');
 map.addControl(new MapTypeControl(), 'top-right');
 
@@ -767,6 +771,9 @@ setInterval(() => { if (!state.dest && !nav && !document.hidden && getParked()) 
 async function setDestination(dest) {
   state.dest = dest;
   destMarker.setLngLat([dest.lon, dest.lat]).addTo(map);
+  // Platzhalter, bis die Suchrunde berechnet ist
+  $('results').innerHTML = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span></h2>
+    <div class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div><div class="skeleton" aria-hidden="true"><i></i><i></i></div>`;
   showPanel(true);
   if (sheet.idx === 0) setSheet(1);
   await plan();
@@ -1242,3 +1249,15 @@ updateSummary();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
+
+// ---------------------------------------------------------------- Ladebildschirm
+// Verschwindet, sobald Karte und Daten bereit sind (mind. 0.7 s, damit er nicht nur aufblitzt; spätestens nach 8 s).
+(() => {
+  const t0 = performance.now();
+  const hide = () => {
+    const wait = Math.max(0, 700 - (performance.now() - t0));
+    setTimeout(() => { $('splash')?.classList.add('is-done'); setTimeout(() => $('splash')?.remove(), 600); }, wait);
+  };
+  Promise.all([dataReady, mapReady]).then(hide, hide);
+  setTimeout(hide, 8000);
+})();
