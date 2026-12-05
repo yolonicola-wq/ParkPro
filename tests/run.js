@@ -129,6 +129,22 @@ try {
   check('Keine Mini-Runde mit kaum Chance', chances.every(c => c >= 15));
 } catch (err) { check('Anfahrt (OSRM) erreichbar', false, err.message); }
 
+section('Fahrverbote');
+{
+  // Stiglenstrasse (Seebach): Mittelstück "Fahrverbot, Zubringerdienst gestattet" – keine Durchfahrt für die Suchrunde
+  const dest = { lon: 8.54966, lat: 47.42628 }; // Kolbenacker 24
+  const graph = await loadStreetGraph(dest.lon, dest.lat, 750);
+  snapSpots(graph, spotsWithin(spots, dest.lon, dest.lat, 800));
+  const nt = graph.segs.filter(s => s.noThrough);
+  check(`Zubringer-Strassen erkannt (${nt.length})`, nt.length > 0);
+  check('Zubringer-Strassen weit vom Ziel ohne Fahrtrichtung', nt.every(s => graph.edges.every(e => e.seg !== s.id)
+    || Math.min(...s.coords.map(c => haversine(c[0], c[1], dest.lon, dest.lat))) <= 130));
+  const opts = { cats: [0, 1, 2], duration: 60, maxWalk: 400, allowGarage: false, preferFree: false, pressure: 'hoch', garagePenalty: 0, qFactors: qf, streetPrice };
+  evaluateSegments(graph, dest, opts);
+  const r = planSearchLoop(graph, nearestNode(graph, dest.lon, dest.lat), opts, null);
+  check('Suchrunde fährt nicht durch Zubringer-Strassen', r.route.every(id => !graph.segs[graph.edges[id].seg].noThrough));
+}
+
 check('Drucktabelle vollständig', ['tief', 'mittel', 'hoch'].every(k => PRESSURE[k]));
 
 const sum = document.getElementById('sum');

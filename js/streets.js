@@ -9,6 +9,14 @@ const OVERPASS = [
 
 // Strassen, auf denen man mit dem Auto Parkplätze suchen kann.
 const HIGHWAYS = 'primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street';
+// Fahrverbote (wie tools/build-streets.ps1): diese Werte sperren eine Strasse für Autos ganz
+const BAN = 'no|private|agricultural|forestry|delivery|agricultural;forestry|forestry;agricultural';
+const ZUBRINGER_RADIUS = 120; // m: "Zubringerdienst gestattet"-Strassen so nahe am Ziel darf man befahren
+/** Zubringerdienst gestattet (Fahrverbot mit Ausnahme)? Spezifischster Schlüssel gewinnt. */
+function isNoThrough(t = {}) {
+  const v = t.motorcar ?? t.motor_vehicle ?? t.vehicle ?? t.access;
+  return v === 'destination' || v === 'customers';
+}
 
 async function overpass(query) {
   let lastErr;
@@ -56,11 +64,12 @@ export async function loadStreetGraph(lon, lat, radiusM) {
   if (!elements || !elements.some(e => e.type === 'way')) {
     // Ausserhalb des vorberechneten Gebiets: live von Overpass laden.
     const q = `[out:json][timeout:25];
-way["highway"~"^(${HIGHWAYS})$"]["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"]["motorcar"!~"^(no|private)$"](${bb.s},${bb.w},${bb.n},${bb.e});
+way["highway"~"^(${HIGHWAYS})$"]["access"!~"^(${BAN})$"]["vehicle"!~"^(${BAN})$"]["motor_vehicle"!~"^(${BAN})$"]["motorcar"!~"^(${BAN})$"](${bb.s},${bb.w},${bb.n},${bb.e});
 out body;
 >;
 out skel qt;`;
     elements = (await overpass(q)).elements;
+    for (const e of elements) if (e.type === 'way' && isNoThrough(e.tags)) e.tags.noThrough = true;
   }
   return buildGraph(elements, lon, lat);
 }
@@ -87,13 +96,14 @@ async function localStreets(bb) {
   };
   const elements = [];
   const used = new Set();
+  const noThrough = new Set(d.noThrough || []);
   d.ways.forEach((w, wayIdx) => {
     const refs = w.slice(3);
     if (!refs.some(inside)) return;
     const dir = w[0];
     elements.push({
       type: 'way', id: wayIdx, nodes: refs,
-      tags: { oneway: dir === 1 ? 'yes' : dir === -1 ? '-1' : 'no', highway: d.highways[w[1]], name: d.names[w[2]] },
+      tags: { oneway: dir === 1 ? 'yes' : dir === -1 ? '-1' : 'no', highway: d.highways[w[1]], name: d.names[w[2]], noThrough: noThrough.has(wayIdx) },
     });
     for (const r of refs) used.add(r);
   });
@@ -159,6 +169,7 @@ export function buildGraph(elements, lon0, lat0) {
         id: segs.length, a: nodeOf(ids[0]), b: nodeOf(ids[ids.length - 1]),
         coords, xy, len, oneway: dir, way: w.id,
         name: w.tags?.name || '', highway: w.tags?.highway,
+        noThrough: !!w.tags?.noThrough,
       });
       start = i;
     }
@@ -167,6 +178,10 @@ export function buildGraph(elements, lon0, lat0) {
   const edges = [];
   const out = nodes.map(() => []);
   for (const s of segs) {
+    // "Fahrverbot, Zubringerdienst gestattet": keine Durchfahrt für die Suchrunde. Der Abschnitt bleibt im Netz
+    // (Parkplätze dort werden ihm zugeordnet statt einer Nachbarstrasse), aber ohne befahrbare Richtung.
+    // Ausnahme: das Ziel liegt an dieser Strasse – dann ist man Zubringer und darf hinein.
+    if (s.noThrough && Math.min(...s.xy.map(([x, y]) => Math.hypot(x, y))) > ZUBRINGER_RADIUS) continue;
     if (s.oneway >= 0) { const e = { id: edges.length, seg: s.id, from: s.a, to: s.b, len: s.len, reverse: false }; edges.push(e); out[s.a].push(e.id); }
     if (s.oneway <= 0) { const e = { id: edges.length, seg: s.id, from: s.b, to: s.a, len: s.len, reverse: true }; edges.push(e); out[s.b].push(e.id); }
   }

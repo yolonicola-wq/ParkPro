@@ -15,6 +15,9 @@ $mirrors = @(
 )
 $bbox = '47.315,8.44,47.44,8.63'   # s,w,n,e  Stadt Zuerich + Rand
 $hw = 'primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street'
+# Fahrverbote: diese Werte schliessen eine Strasse fuer Autos ganz aus (bei access, vehicle, motor_vehicle, motorcar).
+# "destination" (Fahrverbot, Zubringerdienst gestattet) bleibt drin, wird aber als noThrough markiert: keine Durchfahrt fuer die Suchrunde.
+$ban = 'no|private|agricultural|forestry|delivery|agricultural;forestry|forestry;agricultural'
 
 function Invoke-Overpass([string]$query, [string]$outFile) {
   $body = 'data=' + [uri]::EscapeDataString($query)
@@ -31,7 +34,7 @@ function Invoke-Overpass([string]$query, [string]$outFile) {
 $streetsRaw = Join-Path $raw 'osm-streets.json'
 if ($Download -or -not (Test-Path $streetsRaw)) { Invoke-Overpass @"
 [out:json][timeout:240];
-way["highway"~"^($hw)$"]["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"]["motorcar"!~"^(no|private)$"]($bbox)->.w;
+way["highway"~"^($hw)$"]["access"!~"^($ban)$"]["vehicle"!~"^($ban)$"]["motor_vehicle"!~"^($ban)$"]["motorcar"!~"^($ban)$"]($bbox)->.w;
 .w out body;
 .w >;
 out skel qt;
@@ -67,6 +70,7 @@ $hwList = $hw.Split('|'); $hwIdx = @{}; for ($i = 0; $i -lt $hwList.Length; $i++
 $ways = New-Object Text.StringBuilder
 $first = $true; $wayCount = 0
 $wayIdx = @{}   # OSM-Weg-ID -> Index in "ways"
+$noThrough = New-Object Text.StringBuilder   # Indizes der Wege mit "Zubringerdienst gestattet"
 foreach ($el in $osm['elements']) {
   if ($el['type'] -ne 'way') { continue }
   $t = $el['tags']
@@ -84,6 +88,10 @@ foreach ($el in $osm['elements']) {
   if (@($refs).Count -lt 2) { continue }
   if (-not $first) { [void]$ways.Append(',') }; $first = $false
   [void]$ways.Append('[').Append($dir).Append(',').Append($hwIdx[[string]$t['highway']]).Append(',').Append($nameIdx[$name]).Append(',').Append((@($refs) -join ',')).Append(']')
+  # Spezifischster Schluessel gewinnt (motorcar vor motor_vehicle vor vehicle vor access)
+  $acc = ''
+  foreach ($k in 'motorcar', 'motor_vehicle', 'vehicle', 'access') { if ($t.ContainsKey($k)) { $acc = [string]$t[$k]; break } }
+  if ($acc -in 'destination', 'customers') { if ($noThrough.Length) { [void]$noThrough.Append(',') }; [void]$noThrough.Append($wayCount) }
   $wayIdx[[long]$el['id']] = $wayCount
   $wayCount++
 }
@@ -124,7 +132,7 @@ for ($i = 0; $i -lt $nodeList.Count; $i++) {
 }
 $namesJson = $ser.Serialize($names.ToArray())
 $hwJson = $ser.Serialize($hwList)
-$json = '{"source":"OpenStreetMap contributors, ODbL","highways":' + $hwJson + ',"names":' + $namesJson + ',"nodes":[' + $nodes.ToString() + '],"ways":[' + $ways.ToString() + '],"restrictions":[' + $restr.ToString() + ']}'
+$json = '{"source":"OpenStreetMap contributors, ODbL","highways":' + $hwJson + ',"names":' + $namesJson + ',"nodes":[' + $nodes.ToString() + '],"ways":[' + $ways.ToString() + '],"restrictions":[' + $restr.ToString() + '],"noThrough":[' + $noThrough.ToString() + ']}'
 [IO.File]::WriteAllText((Join-Path $root 'data\streets.json'), $json, (New-Object Text.UTF8Encoding $false))
 Write-Host "streets.json: $wayCount Wege, $($nodeList.Count) Knoten, $([math]::Round($json.Length/1MB,1)) MB"
 
