@@ -638,39 +638,60 @@ body.navigating .credits { bottom: calc(max(10px, env(safe-area-inset-bottom)) +
 .nav-recenter[hidden] { display: none; }
 @media (min-width: 820px) { .nav-recenter { left: 16px; } }
 
-/* Ladebildschirm: Auto parkiert ein (Szene von oben) */
-.splash-scene { width: min(260px, 70vw); height: auto; overflow: visible; animation: splash-up .5s var(--ease) both; }
+/* Ladebildschirm: Auto parkiert ein (Szene von oben).
+   Alles Bewegte sind HTML-Ebenen mit transform/opacity -> läuft auf dem Compositor, flüssig auch während die App Daten lädt.
+   Koordinaten = SVG-Einheiten (240 × 140), umgerechnet in % der Bühne. */
+.splash-stage { position: relative; width: min(260px, 70vw); aspect-ratio: 240 / 140; animation: splash-up .5s var(--ease) both; }
+.splash-scene { display: block; width: 100%; height: 100%; overflow: visible; }
 .splash-scene .road { fill: rgba(255, 255, 255, .1); }
-.splash-scene .lane { stroke: rgba(255, 255, 255, .35); stroke-width: 2; stroke-dasharray: 10 9; animation: lane-run 1.2s linear infinite; }
+.splash-scene .lane { stroke: rgba(255, 255, 255, .3); stroke-width: 2; stroke-dasharray: 10 9; }
 .splash-scene .bays { stroke: rgba(255, 255, 255, .55); stroke-width: 2.5; stroke-linecap: round; fill: none; }
-.splash-scene .bay-free { fill: rgba(255, 255, 255, .08); stroke: #7dd3fc; stroke-width: 2; stroke-dasharray: 5 4; animation: bay-wait 1s ease-in-out infinite alternate, bay-ok .45s 1.85s ease-out forwards; }
-.splash-scene .bay-p { font: 800 22px -apple-system, system-ui, sans-serif; fill: #7dd3fc; animation: bay-wait 1s ease-in-out infinite alternate, p-out .3s 1.45s ease-in forwards; }
+.splash-scene .bay-free { fill: rgba(255, 255, 255, .08); stroke: #7dd3fc; stroke-width: 2; stroke-dasharray: 5 4; }
+.splash-scene .bay-p { font: 800 22px -apple-system, system-ui, sans-serif; fill: #7dd3fc; }
 .splash-scene .car-parked { fill: rgba(255, 255, 255, .28); }
-.splash-scene .car-parked .glass, .splash-scene .car-parked { color: transparent; }
-.splash-scene .glass { fill: rgba(30, 64, 175, .55); }
-.splash-scene .car-me { fill: #fff; filter: drop-shadow(0 4px 6px rgba(0, 0, 0, .35)); transform-origin: 0 0; transform-box: view-box;
-  animation: park-in 1.75s cubic-bezier(.5, .05, .25, 1) .15s both; }
-.splash-scene .car-me .glass { fill: #1e40af; }
-.splash-scene .beam { fill: rgba(254, 240, 138, .35); animation: beam-off .3s 1.8s forwards; }
-@keyframes park-in {
-  0%   { transform: translate(-34px, 104px) rotate(0deg); }
-  48%  { transform: translate(112px, 104px) rotate(0deg); }
-  70%  { transform: translate(134px, 84px) rotate(-55deg); }
-  88%  { transform: translate(141px, 46px) rotate(-90deg); }
-  94%  { transform: translate(141px, 37px) rotate(-90deg); } /* leichtes Ausrollen */
-  100% { transform: translate(141px, 39px) rotate(-90deg); }
+.splash-stage .glass { fill: rgba(30, 64, 175, .55); }
+
+/* grüne Lücke + Welle, sobald das Auto steht */
+.sp-bay, .sp-ripple {
+  position: absolute; left: calc(100% * 122 / 240); top: calc(100% * 14 / 140); width: calc(100% * 38 / 240); height: calc(100% * 48 / 140);
+  border-radius: 5px; will-change: transform, opacity; opacity: 0;
 }
-@keyframes lane-run { to { stroke-dashoffset: -19; } }
-@keyframes bay-wait { to { opacity: .55; } }
-@keyframes bay-ok { to { fill: rgba(34, 197, 94, .35); stroke: #4ade80; stroke-dasharray: 0; opacity: 1; } }
-@keyframes p-out { to { opacity: 0; transform: scale(.6); } }
-@keyframes beam-off { to { opacity: 0; } }
-.splash-scene .bay-p { transform-box: fill-box; transform-origin: center; }
+.sp-bay { background: rgba(34, 197, 94, .5); box-shadow: 0 0 0 2px #4ade80, 0 0 24px rgba(74, 222, 128, .6); animation: sp-bay .45s 1.95s cubic-bezier(.3, 1.6, .5, 1) forwards; }
+.sp-ripple { box-shadow: 0 0 0 2px #4ade80; animation: sp-ripple .8s 2s ease-out forwards; }
+@keyframes sp-bay { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: scale(1); } }
+@keyframes sp-ripple { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.9, 1.6); } }
+
+/* unser Auto: fährt ein, bremst, biegt in einem sauberen Bogen in die Lücke, federt kurz nach */
+.sp-car { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; animation: sp-drive 1.9s .1s both; }
+.sp-car svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.sp-car .me { fill: #fff; }
+.sp-car .me .glass { fill: #1e40af; }
+.sp-car .shadow { fill: rgba(0, 0, 0, .28); }
+.sp-car .beam { fill: rgba(254, 240, 138, .4); }
+.sp-car svg { animation: sp-settle .5s 1.95s ease-out both; transform-origin: 0 0; }
+@keyframes sp-settle { 0% { transform: scale(1); } 35% { transform: scale(1.06); } 100% { transform: scale(1); } }
+/* Bogen: Mittelpunkt (100, 51), Radius 41 – Punkte alle 15° */
+@keyframes sp-drive {
+  0%   { transform: translate(calc(100% * -40 / 240), calc(100% * 92 / 140)) rotate(0deg); animation-timing-function: cubic-bezier(.25, .6, .45, 1); }
+  40%  { transform: translate(calc(100% * 100 / 240), calc(100% * 92 / 140)) rotate(0deg); animation-timing-function: linear; }
+  45%  { transform: translate(calc(100% * 110.61 / 240), calc(100% * 90.6 / 140)) rotate(-15deg); animation-timing-function: linear; }
+  50%  { transform: translate(calc(100% * 120.5 / 240), calc(100% * 86.51 / 140)) rotate(-30deg); animation-timing-function: linear; }
+  55%  { transform: translate(calc(100% * 128.99 / 240), calc(100% * 79.99 / 140)) rotate(-45deg); animation-timing-function: linear; }
+  60%  { transform: translate(calc(100% * 135.51 / 240), calc(100% * 71.5 / 140)) rotate(-60deg); animation-timing-function: linear; }
+  65%  { transform: translate(calc(100% * 139.6 / 240), calc(100% * 61.61 / 140)) rotate(-75deg); animation-timing-function: linear; }
+  70%  { transform: translate(calc(100% * 141 / 240), calc(100% * 51 / 140)) rotate(-90deg); animation-timing-function: cubic-bezier(.2, .7, .3, 1); }
+  92%  { transform: translate(calc(100% * 141 / 240), calc(100% * 38 / 140)) rotate(-90deg); animation-timing-function: ease-in-out; }
+  100% { transform: translate(calc(100% * 141 / 240), calc(100% * 39 / 140)) rotate(-90deg); }
+}
+.splash-stage .bay-p { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  .splash-scene *, .splash-scene .car-me { animation: none !important; }
-  .splash-scene .car-me { transform: translate(141px, 39px) rotate(-90deg); }
-  .splash-scene .bay-p, .splash-scene .beam { opacity: 0; }
+  .sp-car, .sp-car svg, .sp-bay, .splash-stage { animation: none !important; }
+  .sp-car { transform: translate(calc(100% * 141 / 240), calc(100% * 39 / 140)) rotate(-90deg); }
+  .sp-bay { opacity: 1; }
+  .sp-ripple, .sp-car .beam { display: none; }
 }
+.sp-car .beam { animation: beam-off .35s 1.85s forwards; }
+@keyframes beam-off { to { opacity: 0; } }
 
 /* ---------- Schnellfilter v2: alles in einer Zeile, Dauer-Chip mit Mini-Panel ---------- */
 .quick { overflow: visible; gap: 6px; }
@@ -729,3 +750,19 @@ body.navigating .credits { bottom: calc(max(10px, env(safe-area-inset-bottom)) +
 .appt-out small .ic { flex: none; margin-top: 1px; color: #16a34a; }
 .appt.late .appt-out b { color: #dc2626; }
 .appt-note { margin: 8px 0 0; font-size: .84rem; color: var(--muted); }
+
+/* ---------- Kennzahlen antippbar + Anpass-Panel ---------- */
+button.stat { position: relative; font: inherit; color: inherit; text-align: left; border: 1px solid transparent; cursor: pointer; width: 100%; }
+button.stat:active { transform: scale(.97); }
+button.stat.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg-soft)); }
+.stat-ic { position: absolute; top: 6px; right: 6px; color: var(--muted); opacity: .6; }
+button.stat.on .stat-ic { color: var(--accent); opacity: 1; }
+.tune { margin: -2px 0 10px; padding: 10px 12px 4px; border-radius: 12px; background: var(--bg-soft); animation: splash-up .2s var(--ease) both; }
+.tune-hint { margin: 0 0 8px; font-size: .82rem; color: var(--muted); }
+.tune-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; font-size: .92rem; cursor: pointer; }
+.tune-row > span { flex: 1; }
+.tune-row small { display: block; font-size: .78rem; color: var(--muted); }
+.tune-row.column { display: block; }
+.tune-row .row-line { display: flex; justify-content: space-between; margin-bottom: 2px; }
+.tune-row output { font-weight: 700; color: var(--accent); white-space: nowrap; }
+.tune-row input[type=range] { width: 100%; min-height: var(--tap); }

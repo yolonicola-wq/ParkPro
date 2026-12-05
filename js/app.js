@@ -705,7 +705,7 @@ function pickHit(h) {
 /** Ziel und Route verwerfen – zurück zum Erkunden der Karte. */
 function clearDestination() {
   planSeq++; // laufende Planung verwerfen
-  state.dest = null; state.result = null; state.origin = null;
+  state.dest = null; state.result = null; state.origin = null; state.tune = null;
   destMarker.remove(); startMarker.remove(); closePopup();
   for (const s of ['route', 'routeSpots', 'walk', 'nav-approach']) setData(s, empty);
   renderGarages();
@@ -1191,6 +1191,43 @@ function apptBlock(r) {
       <small>${note}</small></div></div>`;
 }
 
+// ---------------------------------------------------------------- Kennzahlen antippen -> direkt anpassen
+// Chance: "Sicher einen Platz" + Fussweg · Zeit: Parkhaus als Ausweg + Fussweg · Fussweg: Schieber.
+function statBtn(key, inner) {
+  const on = state.tune === key;
+  return `<button type="button" class="stat${on ? ' on' : ''}" data-tune="${key}" aria-expanded="${on}">${inner}${icon('sliders', 13, 'stat-ic')}</button>`;
+}
+function tunePanel(opts) {
+  if (!state.tune) return '';
+  const w = +$('maxWalk').value;
+  const walk = `<label class="tune-row column"><span class="row-line"><span>Max. Fussweg</span><output>${walkTxt(opts.maxWalk)}</output></span>
+    <input type="range" data-tune-walk min="100" max="900" step="50" value="${w}" aria-label="Maximaler Fussweg"></label>`;
+  const sw = (id, label, sub) => `<label class="tune-row"><span>${label}<small>${sub}</small></span>
+    <input type="checkbox" class="switch" role="switch" data-tune-sw="${id}" ${$(id).checked ? 'checked' : ''}></label>`;
+  const body = {
+    chance: `<p class="tune-hint">Mehr Chance = längere Runde oder etwas weiter laufen.</p>${sw('sureMode', 'Sicher einen Platz', 'Kein Parkhaus, notfalls länger suchen und bis 700 m laufen')}${walk}`,
+    time: `<p class="tune-hint">Schneller am Ziel: Parkhaus als Ausweg erlauben oder etwas weiter laufen.</p>${sw('allowGarage', 'Parkhaus als Plan B / C', 'Nach erfolgloser Runde direkt ins Parkhaus')}${walk}`,
+    walk: `<p class="tune-hint">Weniger laufen = kürzere Runde, aber kleinere Chance.</p>${walk}`,
+  }[state.tune];
+  return `<div class="tune">${body}</div>`;
+}
+$('results').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tune]');
+  if (!b) return;
+  state.tune = state.tune === b.dataset.tune ? null : b.dataset.tune;
+  renderResult();
+});
+$('results').addEventListener('input', (e) => {
+  if (!e.target.matches('[data-tune-walk]')) return;
+  const out = e.target.closest('label').querySelector('output');
+  if (out) out.textContent = walkTxt(+e.target.value);
+});
+$('results').addEventListener('change', (e) => {
+  const t = e.target;
+  if (t.matches('[data-tune-walk]')) { $('maxWalk').value = t.value; $('maxWalk').dispatchEvent(new Event('input')); $('maxWalk').dispatchEvent(new Event('change')); }
+  else if (t.matches('[data-tune-sw]')) { const el = $(t.dataset.tuneSw); el.checked = t.checked; el.dispatchEvent(new Event('change')); }
+});
+
 function renderResult() {
   const r = state.result;
   const { loop, opts } = r;
@@ -1253,11 +1290,12 @@ function renderResult() {
     const gTip = loop.garageFaster && r.planB && loop.garageSecs < loop.expectedTotal;
     html += `<div class="plan primary">
       <header><span class="badge">Plan A</span><h3>Suchrunde${opts.sure ? ` <span class="sure-tag">${icon('shield', 13)}sicher</span>` : ''}</h3><span class="plan-sub">${fmtDist(loop.dist)} · ${fmtMin(loop.driveTime)}</span></header>
-      <div class="stats">
-        <div class="stat" title="Erwartete freie Plätze auf der Runde · Chance, mindestens einen zu finden"><b>${freeTxt} frei</b><span>${chance} % Chance</span></div>
-        ${opts.sure ? `<div class="stat"><b>≤ ${fmtMin(loop.driveTime)}</b><span>Runde</span></div>` : `<div class="stat"><b>${fmtMin(loop.expectedTotal)}</b><span>Suche + Weg</span></div>`}
-        <div class="stat"><b>≤ ${walkMin(loop.maxWalk)} min</b><span>${fmtDist(loop.maxWalk)} zu Fuss</span></div>
+      <div class="stats" role="group" aria-label="Kennzahlen – antippen zum Anpassen">
+        ${statBtn('chance', `<b>${freeTxt} frei</b><span>${chance} % Chance</span>`)}
+        ${statBtn('time', opts.sure ? `<b>≤ ${fmtMin(loop.driveTime)}</b><span>Runde</span>` : `<b>${fmtMin(loop.expectedTotal)}</b><span>Suche + Weg</span>`)}
+        ${statBtn('walk', `<b>≤ ${walkMin(loop.maxWalk)} min</b><span>${fmtDist(loop.maxWalk)} zu Fuss</span>`)}
       </div>
+      ${tunePanel(opts)}
       <div class="mixes" aria-label="Parkplätze auf der Runde">${mix}</div>
       <p class="meta start-line">${icon('flag', 15)}<span>${startTxt}</span></p>
       ${gTip ? `<div class="callout">${icon('clock', 16)}<span>Parkhaus <b>${esc(r.planB.name)}</b> ist wohl schneller: ≈ ${fmtMin(loop.garageSecs)} statt ${fmtMin(loop.expectedTotal)} bis am Ziel.</span>
@@ -1566,7 +1604,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 (() => {
   const t0 = performance.now();
   const hide = () => {
-    const wait = Math.max(0, (reduceMotion.matches ? 500 : 1900) - (performance.now() - t0)); // Auto darf fertig einparkieren
+    const wait = Math.max(0, (reduceMotion.matches ? 500 : 2600) - (performance.now() - t0)); // Auto darf fertig einparkieren
     setTimeout(() => { $('splash')?.classList.add('is-done'); setTimeout(() => $('splash')?.remove(), 600); }, wait);
   };
   Promise.all([dataReady, mapReady]).then(hide, hide);

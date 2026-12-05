@@ -329,6 +329,13 @@ export function startNavigation(ctx) {
     el.info.textContent = kind === 'approach' ? `Anfahrt · noch ${fmtNav(s.path.ranges[0].to - s.along)} bis zur Suchrunde`
       : kind === 'garage' ? `Zum Parkhaus ${ctx.planB?.name || ''} · noch ${fmtNav(remaining)}`
       : `Suchrunde · noch ${fmtNav(remaining)}`;
+    // "Parkiert" erst zeigen, wenn man parkieren kann: auf der Suchrunde, kurz davor oder kurz vor dem Parkhaus
+    const near = kind === 'loop' || (kind === 'approach' && s.path.ranges[0].to - s.along < 150) || (kind === 'garage' && remaining < 250);
+    if (near !== s.showParked) {
+      s.showParked = near;
+      $('navParked').style.display = near ? '' : 'none';
+      requestAnimationFrame(() => document.documentElement.style.setProperty('--nav-bottom-h', `${document.querySelector('.nav-bottom')?.offsetHeight || 124}px`));
+    }
     // Ansagen
     const key = `${next.at}`;
     const done = s.announced.get(key) || 0;

@@ -22,31 +22,36 @@
   <!-- Ladebildschirm -->
   <div id="splash" class="splash" role="status" aria-label="ParkPro wird geladen">
     <div class="splash-inner">
-      <!-- Kleine Szene von oben: ein Auto fährt ein und parkiert in der freien Lücke -->
-      <svg class="splash-scene" viewBox="0 0 240 140" width="240" height="140" aria-hidden="true">
-        <defs>
-          <g id="ppCar">
-            <rect x="-21" y="-11.5" width="42" height="23" rx="7"/>
-            <rect class="glass" x="3" y="-8.5" width="9" height="17" rx="2.5"/>
-            <rect class="glass" x="-15" y="-7.5" width="6" height="15" rx="2"/>
-          </g>
-        </defs>
-        <!-- Strasse mit Mittellinie -->
-        <rect x="0" y="76" width="240" height="56" rx="10" class="road"/>
-        <line x1="8" y1="104" x2="232" y2="104" class="lane"/>
-        <!-- Parkfelder -->
-        <path class="bays" d="M36 12v52M78 12v52M120 12v52M162 12v52M204 12v52M30 64h180"/>
-        <rect class="bay-free" x="122" y="14" width="38" height="48" rx="4"/>
-        <text class="bay-p" x="141" y="46" text-anchor="middle">P</text>
-        <use href="#ppCar" class="car-parked" transform="translate(57 39) rotate(-90)"/>
-        <use href="#ppCar" class="car-parked" transform="translate(99 37) rotate(-90)"/>
-        <use href="#ppCar" class="car-parked" transform="translate(183 39) rotate(-90)"/>
-        <!-- unser Auto -->
-        <g id="splashCar" class="car-me">
-          <ellipse class="beam" cx="34" cy="0" rx="14" ry="9"/>
-          <use href="#ppCar"/>
-        </g>
-      </svg>
+      <!-- Kleine Szene von oben: ein Auto fährt ein und parkiert in der freien Lücke.
+           Das Auto ist ein eigenes HTML-Element (CSS-Transform läuft auf dem Grafik-Thread -> ruckelt nicht, auch wenn die App lädt). -->
+      <div class="splash-stage" aria-hidden="true">
+        <svg class="splash-scene" viewBox="0 0 240 140">
+          <defs>
+            <g id="ppCar">
+              <rect x="-21" y="-11.5" width="42" height="23" rx="7"/>
+              <rect class="glass" x="3" y="-8.5" width="9" height="17" rx="2.5"/>
+              <rect class="glass" x="-15" y="-7.5" width="6" height="15" rx="2"/>
+            </g>
+          </defs>
+          <rect x="0" y="72" width="240" height="60" rx="10" class="road"/>
+          <line x1="8" y1="112" x2="232" y2="112" class="lane"/>
+          <path class="bays" d="M36 12v52M78 12v52M120 12v52M162 12v52M204 12v52M30 64h180"/>
+          <rect class="bay-free" x="122" y="14" width="38" height="48" rx="4"/>
+          <text class="bay-p" x="141" y="46" text-anchor="middle">P</text>
+          <use href="#ppCar" class="car-parked" transform="translate(57 39) rotate(-90)"/>
+          <use href="#ppCar" class="car-parked" transform="translate(99 37) rotate(-90)"/>
+          <use href="#ppCar" class="car-parked" transform="translate(183 39) rotate(-90)"/>
+        </svg>
+        <div class="sp-bay"></div>
+        <div class="sp-ripple"></div>
+        <div class="sp-car">
+          <svg viewBox="0 0 240 140">
+            <ellipse class="shadow" cx="1.5" cy="3" rx="22" ry="12.5"/>
+            <ellipse class="beam" cx="36" cy="0" rx="15" ry="10"/>
+            <use href="#ppCar" class="me"/>
+          </svg>
+        </div>
+      </div>
       <div class="splash-title">ParkPro</div>
       <div class="splash-sub" id="splashSub">Du fährst. Wir finden.</div>
     </div>
