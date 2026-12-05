@@ -1,6 +1,7 @@
 // Strassennetz aus OpenStreetMap (Overpass API) laden und als gerichteten Graphen aufbauen.
 // Knoten = Kreuzungen, Kanten = Strassenabschnitte zwischen zwei Kreuzungen (mit Einbahn-Info).
 import { bboxAround, makeProjection, pointSegDist } from './geo.js';
+import { conditionalValue, conditionActive } from './conditional.js';
 
 const OVERPASS = [
   'https://overpass-api.de/api/interpreter',
@@ -16,6 +17,40 @@ const ZUBRINGER_RADIUS = 120; // m: "Zubringerdienst gestattet"-Strassen so nahe
 function isNoThrough(t = {}) {
   const v = t.motorcar ?? t.motor_vehicle ?? t.vehicle ?? t.access;
   return v === 'destination' || v === 'customers';
+}
+
+const BAN_SET = new Set(BAN.split('|'));
+const MODES = ['motorcar', 'motor_vehicle', 'vehicle', 'access'];
+const ACC_KEY = /^(access|vehicle|motor_vehicle|motorcar)(:forward|:backward)?(:conditional)?$|^oneway:conditional$/;
+/** Nur die Zufahrts-Tags eines Wegs, falls er zeit- oder richtungsabhängige Regeln hat (sonst null). */
+function accessTags(t = {}) {
+  const keys = Object.keys(t).filter(k => ACC_KEY.test(k));
+  if (!keys.some(k => /:(conditional|forward|backward)/.test(k))) return null;
+  return Object.fromEntries(keys.map(k => [k, t[k]]));
+}
+/** Gültiger Zufahrtswert in Fahrrichtung dir ('forward'|'backward') zum Zeitpunkt when. Spezifischstes Verkehrsmittel gewinnt. */
+function accessValue(acc, dir, when) {
+  for (const m of MODES) {
+    for (const k of [`${m}:${dir}`, m]) {
+      const c = conditionalValue(acc[k + ':conditional'], when);
+      if (c !== undefined) return c;
+      if (acc[k] !== undefined) return acc[k];
+    }
+  }
+  return undefined;
+}
+const classify = (v) => (v == null ? 'ok' : BAN_SET.has(v) ? 'ban' : v === 'destination' || v === 'customers' ? 'dest' : 'ok');
+/** Zufahrt eines Wegs zum Zeitpunkt when: {fwd, bwd: 'ok'|'ban'|'dest', oneway: Richtung oder undefined, timed: zeitliche Regel greift gerade} */
+function wayAccess(tags, when) {
+  const acc = tags.acc;
+  if (!acc) { const s = tags.noThrough ? 'dest' : 'ok'; return { fwd: s, bwd: s }; }
+  const fwd = classify(accessValue(acc, 'forward', when)), bwd = classify(accessValue(acc, 'backward', when));
+  const o = conditionalValue(acc['oneway:conditional'], when);
+  const oneway = o === undefined ? undefined : o === 'yes' || o === '1' || o === 'true' ? 1 : o === '-1' || o === 'reverse' ? -1 : 0;
+  // Greift gerade eine Zeitregel? (Vergleich mit einem Zeitpunkt, an dem keine Bedingung zutrifft, ist nicht möglich –
+  // darum: irgendein ":conditional"-Wert ist aktiv)
+  const timed = Object.keys(acc).some(k => k.endsWith(':conditional') && conditionalValue(acc[k], when) !== undefined);
+  return { fwd, bwd, oneway, timed };
 }
 
 async function overpass(query) {
@@ -52,7 +87,7 @@ function onewayDir(tags) {
  *  edges: [{id, seg, from, to, len, reverse}]        befahrbare Richtungen
  *  out:   Knotenindex -> [edge ids]
  */
-export async function loadStreetGraph(lon, lat, radiusM) {
+export async function loadStreetGraph(lon, lat, radiusM, when = new Date()) {
   const bb = bboxAround(lon, lat, radiusM);
   await overridesReady;
   let elements;
@@ -64,14 +99,22 @@ export async function loadStreetGraph(lon, lat, radiusM) {
   if (!elements || !elements.some(e => e.type === 'way')) {
     // Ausserhalb des vorberechneten Gebiets: live von Overpass laden.
     const q = `[out:json][timeout:25];
-way["highway"~"^(${HIGHWAYS})$"]["access"!~"^(${BAN})$"]["vehicle"!~"^(${BAN})$"]["motor_vehicle"!~"^(${BAN})$"]["motorcar"!~"^(${BAN})$"](${bb.s},${bb.w},${bb.n},${bb.e});
+(
+  way["highway"~"^(${HIGHWAYS})$"]["access"!~"^(${BAN})$"]["vehicle"!~"^(${BAN})$"]["motor_vehicle"!~"^(${BAN})$"]["motorcar"!~"^(${BAN})$"](${bb.s},${bb.w},${bb.n},${bb.e});
+  way["highway"~"^(${HIGHWAYS})$"][~"^(access|vehicle|motor_vehicle|motorcar)(:forward|:backward)?:conditional$"~"."](${bb.s},${bb.w},${bb.n},${bb.e});
+);
 out body;
 >;
 out skel qt;`;
     elements = (await overpass(q)).elements;
-    for (const e of elements) if (e.type === 'way' && isNoThrough(e.tags)) e.tags.noThrough = true;
+    for (const e of elements) {
+      if (e.type !== 'way') continue;
+      if (isNoThrough(e.tags)) e.tags.noThrough = true;
+      const acc = accessTags(e.tags);
+      if (acc) e.tags.acc = acc;
+    }
   }
-  return buildGraph(elements, lon, lat);
+  return buildGraph(elements, lon, lat, when);
 }
 
 // Vorberechnetes Strassennetz der Stadt Zürich (tools/build-streets.ps1), einmal geladen und gecacht.
@@ -97,19 +140,20 @@ async function localStreets(bb) {
   const elements = [];
   const used = new Set();
   const noThrough = new Set(d.noThrough || []);
+  const access = new Map((d.access || []).map(([i, a]) => [i, a]));
   d.ways.forEach((w, wayIdx) => {
     const refs = w.slice(3);
     if (!refs.some(inside)) return;
     const dir = w[0];
     elements.push({
       type: 'way', id: wayIdx, nodes: refs,
-      tags: { oneway: dir === 1 ? 'yes' : dir === -1 ? '-1' : 'no', highway: d.highways[w[1]], name: d.names[w[2]], noThrough: noThrough.has(wayIdx) },
+      tags: { oneway: dir === 1 ? 'yes' : dir === -1 ? '-1' : 'no', highway: d.highways[w[1]], name: d.names[w[2]], noThrough: noThrough.has(wayIdx), acc: access.get(wayIdx) || null },
     });
     for (const r of refs) used.add(r);
   });
   for (const i of used) elements.push({ type: 'node', id: i, lon: N[2 * i], lat: N[2 * i + 1] });
-  for (const [only, from, via, to] of d.restrictions || []) {
-    if (used.has(via)) elements.push({ type: 'restriction', only: only === 1, from, via, to });
+  for (const [only, from, via, to, cond] of d.restrictions || []) {
+    if (used.has(via)) elements.push({ type: 'restriction', only: only === 1, from, via, to, cond: cond || null });
   }
   return elements;
 }
@@ -118,7 +162,7 @@ async function localStreets(bb) {
 let overrideBans = [];
 const overridesReady = fetch('data/overrides.json').then(r => (r.ok ? r.json() : {})).then(o => { overrideBans = o.turnBans || []; }).catch(() => {});
 
-export function buildGraph(elements, lon0, lat0) {
+export function buildGraph(elements, lon0, lat0, when = new Date()) {
   const proj = makeProjection(lon0, lat0);
   const osmNodes = new Map();
   const ways = [];
@@ -126,7 +170,8 @@ export function buildGraph(elements, lon0, lat0) {
   for (const el of elements) {
     if (el.type === 'node') osmNodes.set(el.id, el);
     else if (el.type === 'way') ways.push(el);
-    else if (el.type === 'restriction') restrictions.push(el);
+    // Zeitabhängige Abbiegeverbote nur, wenn sie zur Suchzeit gelten
+    else if (el.type === 'restriction' && (!el.cond || conditionActive(el.cond, when))) restrictions.push(el);
   }
 
   // Wie oft wird ein OSM-Knoten von Wegen benutzt? >1 oder Wegende = Kreuzung.
@@ -153,8 +198,11 @@ export function buildGraph(elements, lon0, lat0) {
   };
 
   const segs = [];
+  const timedNames = new Set();
   for (const w of ways) {
-    const dir = onewayDir(w.tags || {});
+    const acc = wayAccess(w.tags || {}, when);
+    if (acc.timed && (acc.fwd !== 'ok' || acc.bwd !== 'ok' || acc.oneway !== undefined) && w.tags?.name) timedNames.add(w.tags.name);
+    const dir = acc.oneway ?? onewayDir(w.tags || {});
     let start = 0;
     for (let i = 1; i < w.nodes.length; i++) {
       const isLast = i === w.nodes.length - 1;
@@ -169,7 +217,7 @@ export function buildGraph(elements, lon0, lat0) {
         id: segs.length, a: nodeOf(ids[0]), b: nodeOf(ids[ids.length - 1]),
         coords, xy, len, oneway: dir, way: w.id,
         name: w.tags?.name || '', highway: w.tags?.highway,
-        noThrough: !!w.tags?.noThrough,
+        noThrough: acc.fwd === 'dest' || acc.bwd === 'dest', fwd: acc.fwd, bwd: acc.bwd,
       });
       start = i;
     }
@@ -181,9 +229,11 @@ export function buildGraph(elements, lon0, lat0) {
     // "Fahrverbot, Zubringerdienst gestattet": keine Durchfahrt für die Suchrunde. Der Abschnitt bleibt im Netz
     // (Parkplätze dort werden ihm zugeordnet statt einer Nachbarstrasse), aber ohne befahrbare Richtung.
     // Ausnahme: das Ziel liegt an dieser Strasse – dann ist man Zubringer und darf hinein.
-    if (s.noThrough && Math.min(...s.xy.map(([x, y]) => Math.hypot(x, y))) > ZUBRINGER_RADIUS) continue;
-    if (s.oneway >= 0) { const e = { id: edges.length, seg: s.id, from: s.a, to: s.b, len: s.len, reverse: false }; edges.push(e); out[s.a].push(e.id); }
-    if (s.oneway <= 0) { const e = { id: edges.length, seg: s.id, from: s.b, to: s.a, len: s.len, reverse: true }; edges.push(e); out[s.b].push(e.id); }
+    // Zeitabhängige Fahrverbote (z.B. Nachtfahrverbot) sind hier schon für die Suchzeit aufgelöst (s.fwd / s.bwd).
+    const near = Math.min(...s.xy.map(([x, y]) => Math.hypot(x, y))) <= ZUBRINGER_RADIUS;
+    const may = (st) => st === 'ok' || (st === 'dest' && near);
+    if (s.oneway >= 0 && may(s.fwd)) { const e = { id: edges.length, seg: s.id, from: s.a, to: s.b, len: s.len, reverse: false }; edges.push(e); out[s.a].push(e.id); }
+    if (s.oneway <= 0 && may(s.bwd)) { const e = { id: edges.length, seg: s.id, from: s.b, to: s.a, len: s.len, reverse: true }; edges.push(e); out[s.b].push(e.id); }
   }
   // Abbiegeverbote pro Kreuzung: Knotenindex -> [{only, from, to}] (from/to = Weg-IDs)
   const turnRules = new Map();
@@ -216,7 +266,28 @@ export function buildGraph(elements, lon0, lat0) {
     }
     return onlyTo === null || onlyTo === to;
   };
-  return { nodes, segs, edges, out, proj, turnAllowed, turnRuleCount: restrictions.length, extraBanCount: extraBans.size };
+  return {
+    nodes, segs, edges, out, proj, turnAllowed, turnRuleCount: restrictions.length, extraBanCount: extraBans.size,
+    elements, lon0, lat0, when, timeSig: timeSig(elements, when), timedNames: [...timedNames],
+  };
+}
+
+/** Kurzer Fingerabdruck aller zeitabhängigen Regeln zum Zeitpunkt when – gleich = gleicher Graph. */
+function timeSig(elements, when) {
+  let s = '';
+  for (const el of elements) {
+    if (el.type === 'way' && el.tags?.acc) { const a = wayAccess(el.tags, when); s += a.fwd[0] + a.bwd[0] + (a.oneway ?? 'x'); }
+    else if (el.type === 'restriction' && el.cond) s += conditionActive(el.cond, when) ? 1 : 0;
+  }
+  return s;
+}
+
+/** Graph für einen anderen Zeitpunkt: derselbe, wenn dort dieselben Fahrverbote gelten, sonst neu aufgebaut. */
+export function graphAt(graph, when) {
+  if (timeSig(graph.elements, when) === graph.timeSig) return graph;
+  const g = buildGraph(graph.elements, graph.lon0, graph.lat0, when);
+  g.radius = graph.radius;
+  return g;
 }
 
 /**

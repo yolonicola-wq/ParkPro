@@ -34,7 +34,10 @@ function Invoke-Overpass([string]$query, [string]$outFile) {
 $streetsRaw = Join-Path $raw 'osm-streets.json'
 if ($Download -or -not (Test-Path $streetsRaw)) { Invoke-Overpass @"
 [out:json][timeout:240];
-way["highway"~"^($hw)$"]["access"!~"^($ban)$"]["vehicle"!~"^($ban)$"]["motor_vehicle"!~"^($ban)$"]["motorcar"!~"^($ban)$"]($bbox)->.w;
+(
+  way["highway"~"^($hw)$"]["access"!~"^($ban)$"]["vehicle"!~"^($ban)$"]["motor_vehicle"!~"^($ban)$"]["motorcar"!~"^($ban)$"]($bbox);
+  way["highway"~"^($hw)$"][~"^(access|vehicle|motor_vehicle|motorcar)(:forward|:backward)?:conditional$"~"."]($bbox);
+)->.w;
 .w out body;
 .w >;
 out skel qt;
@@ -71,6 +74,8 @@ $ways = New-Object Text.StringBuilder
 $first = $true; $wayCount = 0
 $wayIdx = @{}   # OSM-Weg-ID -> Index in "ways"
 $noThrough = New-Object Text.StringBuilder   # Indizes der Wege mit "Zubringerdienst gestattet"
+$cond = New-Object Text.StringBuilder        # [Wegindex, {Zufahrts-Tags}] fuer zeit-/richtungsabhaengige Regeln
+$condCount = 0
 foreach ($el in $osm['elements']) {
   if ($el['type'] -ne 'way') { continue }
   $t = $el['tags']
@@ -92,6 +97,14 @@ foreach ($el in $osm['elements']) {
   $acc = ''
   foreach ($k in 'motorcar', 'motor_vehicle', 'vehicle', 'access') { if ($t.ContainsKey($k)) { $acc = [string]$t[$k]; break } }
   if ($acc -in 'destination', 'customers') { if ($noThrough.Length) { [void]$noThrough.Append(',') }; [void]$noThrough.Append($wayCount) }
+  # Zeitabhaengige oder richtungsabhaengige Zufahrtsregeln: alle Zufahrts-Tags dieses Wegs mitgeben, die App wertet sie zur Suchzeit aus
+  $accKeys = @($t.Keys | Where-Object { $_ -match '^(access|vehicle|motor_vehicle|motorcar)(:forward|:backward)?(:conditional)?$' -or $_ -eq 'oneway:conditional' })
+  if ($accKeys | Where-Object { $_ -match ':(conditional|forward|backward)' }) {
+    $sub = @{}; foreach ($k in $accKeys) { $sub[$k] = [string]$t[$k] }
+    if ($cond.Length) { [void]$cond.Append(',') }
+    [void]$cond.Append('[').Append($wayCount).Append(',').Append($ser.Serialize($sub)).Append(']')
+    $condCount++
+  }
   $wayIdx[[long]$el['id']] = $wayCount
   $wayCount++
 }
@@ -104,9 +117,15 @@ foreach ($el in $osm['elements']) {
   if ($el['type'] -ne 'relation') { continue }
   $t = $el['tags']
   $r = [string]$t['restriction:motorcar']; if (-not $r) { $r = [string]$t['restriction'] }
+  # Zeitabhaengig ("no_left_turn @ (Mo-Fr 07:00-09:00)"): Bedingung mitgeben, die App prueft sie zur Suchzeit
+  $rcond = ''
+  if (-not $r) {
+    $c = [string]$t['restriction:motorcar:conditional']; if (-not $c) { $c = [string]$t['restriction:conditional'] }
+    if ($c -match '^\s*(\w+)\s*@\s*(.+)$') { $r = $Matches[1]; $rcond = $Matches[2].Trim() }
+  }
   if (-not $r) { $restrSkipped++; continue }
   if ([string]$t['except'] -match 'motorcar') { $restrSkipped++; continue }
-  if ($t['day_on'] -or $t['hour_on'] -or ([string]$t.Keys -match 'conditional')) { $restrSkipped++; continue }
+  if ($t['day_on'] -or $t['hour_on'] -or (-not $rcond -and [string]$t.Keys -match 'conditional')) { $restrSkipped++; continue }
   $from = $null; $to = $null; $via = $null; $viaIsNode = $false
   foreach ($m in $el['members']) {
     switch ([string]$m['role']) {
@@ -119,7 +138,9 @@ foreach ($el in $osm['elements']) {
   if (-not $viaIsNode -or -not $wayIdx.ContainsKey($from) -or -not $wayIdx.ContainsKey($to) -or -not $index.ContainsKey($via)) { $restrSkipped++; continue }
   if ($r -like 'no_*') { $typ = 0 } elseif ($r -like 'only_*') { $typ = 1 } else { $restrSkipped++; continue }
   if ($restrCount) { [void]$restr.Append(',') }
-  [void]$restr.Append('[').Append($typ).Append(',').Append($wayIdx[$from]).Append(',').Append($index[$via]).Append(',').Append($wayIdx[$to]).Append(']')
+  [void]$restr.Append('[').Append($typ).Append(',').Append($wayIdx[$from]).Append(',').Append($index[$via]).Append(',').Append($wayIdx[$to])
+  if ($rcond) { [void]$restr.Append(',').Append($ser.Serialize($rcond)) }
+  [void]$restr.Append(']')
   $restrCount++
 }
 Write-Host "Abbiegeverbote: $restrCount uebernommen, $restrSkipped uebersprungen (zeitabhaengig, via Weg, ausserhalb)"
@@ -132,8 +153,9 @@ for ($i = 0; $i -lt $nodeList.Count; $i++) {
 }
 $namesJson = $ser.Serialize($names.ToArray())
 $hwJson = $ser.Serialize($hwList)
-$json = '{"source":"OpenStreetMap contributors, ODbL","highways":' + $hwJson + ',"names":' + $namesJson + ',"nodes":[' + $nodes.ToString() + '],"ways":[' + $ways.ToString() + '],"restrictions":[' + $restr.ToString() + '],"noThrough":[' + $noThrough.ToString() + ']}'
+$json = '{"source":"OpenStreetMap contributors, ODbL","highways":' + $hwJson + ',"names":' + $namesJson + ',"nodes":[' + $nodes.ToString() + '],"ways":[' + $ways.ToString() + '],"restrictions":[' + $restr.ToString() + '],"noThrough":[' + $noThrough.ToString() + '],"access":[' + $cond.ToString() + ']}'
 [IO.File]::WriteAllText((Join-Path $root 'data\streets.json'), $json, (New-Object Text.UTF8Encoding $false))
+Write-Host "Zeit-/richtungsabhaengige Zufahrtsregeln: $condCount Wege"
 Write-Host "streets.json: $wayCount Wege, $($nodeList.Count) Knoten, $([math]::Round($json.Length/1MB,1)) MB"
 
 # Einfahrtshoehen

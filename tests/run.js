@@ -1,7 +1,8 @@
 // ParkPro – Tests der Kernlogik. Öffnen: http://localhost:8080/test.html (läuft im Browser, kein Node nötig).
 import { streetPrice, garagePrice, loadTariffZones, isHighTariff, loadParking, loadQuartiere, quartierFactors, spotsWithin } from '../js/data.js';
 import { discTime, blueZoneUntil, deadline } from '../js/car.js';
-import { loadStreetGraph, snapSpots, nearestNode } from '../js/streets.js';
+import { loadStreetGraph, snapSpots, nearestNode, graphAt } from '../js/streets.js';
+import { conditionActive, conditionalValue, isHoliday } from '../js/conditional.js';
 import { evaluateSegments, planSearchLoop, PRESSURE, findEntry } from '../js/planner.js';
 import { osrmRoute } from '../js/nav.js';
 import { haversine } from '../js/geo.js';
@@ -143,6 +144,52 @@ section('Fahrverbote');
   evaluateSegments(graph, dest, opts);
   const r = planSearchLoop(graph, nearestNode(graph, dest.lon, dest.lat), opts, null);
   check('Suchrunde fährt nicht durch Zubringer-Strassen', r.route.every(id => !graph.segs[graph.edges[id].seg].noThrough));
+}
+
+section('Zeitliche Fahrverbote');
+{
+  // 7.12.2026 = Montag, 6.12. = Sonntag; 25.12. = Weihnachten (Freitag)
+  eq('Nacht 22–03: 23:00 aktiv', conditionActive('(22:00-03:00)', at(7, 23)), true);
+  eq('Nacht 22–03: 02:30 aktiv', conditionActive('(22:00-03:00)', at(8, 2, 30)), true);
+  eq('Nacht 22–03: 12:00 frei', conditionActive('(22:00-03:00)', at(7, 12)), false);
+  eq('Mo-Fr 07:00-09:00 am Montag 8 Uhr', conditionActive('Mo-Fr 07:00-09:00', at(7, 8)), true);
+  eq('Mo-Fr 07:00-09:00 am Sonntag 8 Uhr', conditionActive('Mo-Fr 07:00-09:00', at(6, 8)), false);
+  eq('Su,PH am Sonntag', conditionActive('(Su,PH)', at(6, 12)), true);
+  eq('Su,PH an Weihnachten (Freitag)', conditionActive('(Su,PH)', at(25, 12)), true);
+  eq('Su,PH am Montag', conditionActive('(Su,PH)', at(7, 12)), false);
+  eq('Sa-Su; PH am Samstag', conditionActive('(Sa-Su; PH)', at(5, 12)), true);
+  eq('Ostermontag 2027 ist Feiertag', isHoliday(new Date(2027, 2, 29)), true);
+  eq('Auffahrt 2027 ist Feiertag', isHoliday(new Date(2027, 4, 6)), true);
+  // Über Mitternacht mit Wochentag: "Fr 21:30-06:30" gilt Samstag 05:00 noch, Freitag 05:00 nicht
+  const night = '(Su-Th 21:30-05:30, Fr 21:30-06:30, Sa 21:30-07:30; PH 00:00-07:30,21:30-24:00)';
+  eq('Nachtregel: Sa 06:00 (vom Freitagabend)', conditionActive(night, at(12, 6)), true);
+  eq('Nachtregel: Mo 06:00 frei', conditionActive(night, at(7, 6)), false);
+  eq('Nachtregel: Mo 22:00 aktiv', conditionActive(night, at(7, 22)), true);
+  eq('Datumsbereich: 2025 May 05-2025 Dec 20 ist vorbei', conditionActive('(2025 May 05-2025 Dec 20)', at(7, 12)), false);
+  eq('Datumsbereich: 2025 Dec 14-2026 Dec 31 läuft', conditionActive('(2025 Dec 14-2026 Dec 31)', at(7, 12)), true);
+  eq('ISO-Bereich 2025-03-01 to 2026-08-01 vorbei', conditionActive('(2025-03-01 to 2026-08-01)', at(7, 12)), false);
+  eq('Jährlich Feb 01-Apr 30 18:00-07:00 im Dezember frei', conditionActive('Feb 01-Apr 30 18:00-07:00', at(7, 20)), false);
+  eq('Jährlich Feb 01-Apr 30 18:00-07:00 im März abends', conditionActive('Feb 01-Apr 30 18:00-07:00', new Date(2027, 2, 3, 20)), true);
+  eq('Unbekannte Bedingung (delivery) greift nie', conditionActive('delivery', at(7, 12)), false);
+  eq('Mehrere Werte: letzter passender gewinnt', conditionalValue('no @ (Mo-Fr); destination @ (Su)', at(6, 12)), 'destination');
+
+  // Echte Strasse mit Nachtfahrverbot (motorcar:conditional = no @ 22:00-03:00) aus den Daten
+  const d = await (await fetch('data/streets.json')).json();
+  const hit = d.access.find(([, a]) => a['motorcar:conditional'] === 'no @ (22:00-03:00)');
+  check('Nachtfahrverbot in den Strassendaten', !!hit);
+  if (hit) {
+    const n0 = d.ways[hit[0]][3], lon = d.nodes[2 * n0], lat = d.nodes[2 * n0 + 1];
+    const day = await loadStreetGraph(lon, lat, 400, at(7, 12));
+    const segIds = day.segs.filter(s => s.way === hit[0]).map(s => s.id);
+    const driveable = (g) => g.edges.some(e => segIds.includes(e.seg));
+    check('Nachtfahrverbot-Strasse am Mittag befahrbar', driveable(day));
+    const nightG = graphAt(day, at(7, 23));
+    check('…um 23 Uhr gesperrt', !driveable(nightG));
+    check('…und als zeitliches Verbot gemeldet', nightG.timedNames.length > 0);
+    check('Gleiche Regeln → gleicher Graph (kein Neuaufbau)', graphAt(day, at(7, 13)) === day);
+  }
+  const tr = d.restrictions.filter(r => typeof r[4] === 'string');
+  check(`Zeitliche Abbiegeverbote übernommen (${tr.length})`, tr.length >= 2);
 }
 
 check('Drucktabelle vollständig', ['tief', 'mittel', 'hoch'].every(k => PRESSURE[k]));

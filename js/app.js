@@ -1,5 +1,5 @@
 import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF, loadCharging, loadChargingStatus, chargingName, loadQuartiere, quartierFactors, pressureLabel, quartiere } from './data.js';
-import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
+import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights, graphAt } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, autoPressure, findEntry, worstCase } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
 import { startNavigation, osrmRoute } from './nav.js';
@@ -828,7 +828,7 @@ async function plan() {
     if (!state.graph || state.graphKey !== key || state.graph.radius < radius) {
       status('Lade Strassennetz (OpenStreetMap) …');
       const loadRadius = Math.max(radius, 750);
-      const graph = await loadStreetGraph(dest.lon, dest.lat, loadRadius);
+      const graph = await loadStreetGraph(dest.lon, dest.lat, loadRadius, searchTime());
       if (seq !== planSeq) return;
       graph.radius = loadRadius;
       snapSpots(graph, spotsWithin(state.spots, dest.lon, dest.lat, loadRadius + 50));
@@ -852,8 +852,24 @@ async function plan() {
   }
 }
 
+/** Wann wird gesucht? Ankunftszeit (Termin) oder jetzt + Anfahrt. Danach richten sich zeitliche Fahrverbote. */
+function searchTime() {
+  if (state.appt) return new Date(apptDate(state.appt) - 10 * 60e3);
+  const drive = state.approachRoute?.dur ? state.approachRoute.dur * trafficFactor(new Date()) : 0;
+  return new Date(Date.now() + drive * 1000);
+}
+/** Strassennetz auf die Suchzeit bringen (Nachtfahrverbot, Sonntagsfahrverbot, Baustellen …). */
+function syncGraphTime(when = searchTime()) {
+  const g = graphAt(state.graph, when);
+  if (g === state.graph) return false;
+  snapSpots(g, spotsWithin(state.spots, state.dest.lon, state.dest.lat, g.radius + 50));
+  state.graph = g;
+  return true;
+}
+
 function replan() {
   if (!state.graph || !state.dest || !map.getSource('walk')) return;
+  syncGraphTime();
   const opts = readOpts();
   const t0 = performance.now();
   const n = evaluateSegments(state.graph, state.dest, opts);
@@ -1316,6 +1332,7 @@ function renderResult() {
         <ul>
           <li>Runde ${fmtDist(loop.dist)}, ≈ ${fmtMin(loop.driveTime)} Fahrt, ${loop.spotsPassed} passende Plätze${loop.reused ? `, ${loop.reused}× doppelt (unvermeidbar)` : ', keine doppelten Wege'}</li>
           <li>Parkdruck: ${esc(pressureTxt)}</li>
+          ${state.graph.timedNames?.length ? `<li>Zeitliche Fahrverbote um ${hhmm(state.graph.when)} beachtet: ${state.graph.timedNames.slice(0, 4).map(esc).join(', ')}${state.graph.timedNames.length > 4 ? ' …' : ''}</li>` : ''}
           <li>Chance ist geschätzt – Live-Belegung gibt es für Strassenparkplätze (noch) nicht.</li>
           <li>Parkplätze: Stand ${parkingStand ? new Date(parkingStand).toLocaleDateString('de-CH') : 'unbekannt'} (Stadt Zürich)</li>
         </ul>
@@ -1450,13 +1467,13 @@ async function replanLoop(pos, { extraWalk = 0, exclude } = {}) {
   opts.maxWalk += extraWalk;
   const radius = opts.maxWalk + GRAPH_MARGIN;
   if (state.graph.radius < radius) {
-    const graph = await loadStreetGraph(state.dest.lon, state.dest.lat, radius);
+    const graph = await loadStreetGraph(state.dest.lon, state.dest.lat, radius, new Date());
     graph.radius = radius;
     snapSpots(graph, spotsWithin(state.spots, state.dest.lon, state.dest.lat, radius + 50));
     state.graph = graph;
     exclude = null; // Abschnitt-IDs des alten Graphen gelten nicht mehr
     opts.exclude = null;
-  }
+  } else syncGraphTime(new Date()); // unterwegs: Fahrverbote ab jetzt (Abschnitt-IDs bleiben gleich)
   const n = evaluateSegments(state.graph, state.dest, opts);
   if (!n) return null;
   const start = nearestNode(state.graph, pos.lon, pos.lat);
