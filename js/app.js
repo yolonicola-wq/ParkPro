@@ -9,7 +9,7 @@ import { getParked, clearParked, deadline, fmtClock, icsFor } from './car.js';
 const ZURICH = { lon: 8.5417, lat: 47.3769 };
 const STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const GRAPH_MARGIN = 350; // m Strassennetz über den Fussweg-Radius hinaus
-const GARAGE_PENALTY = 180; // s: Parkhaus ist "worst case" (kostet, Umweg)
+const GARAGE_PENALTY = 420; // s: Parkhaus ist "worst case" – erst wenn die Strasse wirklich nichts bringt
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -207,7 +207,7 @@ map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePi
 const updateCompass = () => document.body.classList.toggle('map-rotated', Math.abs(map.getBearing()) > 0.5 || map.getPitch() > 1);
 map.on('rotate', updateCompass); map.on('pitch', updateCompass); map.on('load', updateCompass);
 if (location.hostname === 'localhost') window.__map = map; // nur für lokale Tests
-if (location.hostname === 'localhost') setTimeout(() => { window.__pp = { parseFeatures, parseTariff, openGarageSheet }; });
+if (location.hostname === 'localhost') setTimeout(() => { window.__pp = { parseFeatures, parseTariff, openGarageSheet, state, readOpts }; });
 map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: true }), 'top-right');
 map.addControl(new MapTypeControl(), 'top-right');
 
@@ -476,9 +476,10 @@ map.on('click', async (e) => {
     const p = hit.properties;
     const [lon, lat] = hit.geometry.coordinates;
     openPopup([lon, lat], `<div class="pp"><b><span class="pbadge" aria-hidden="true">P</span> ${esc(p.name)}</b><p>${esc(p.info)}</p>
-      <button class="btn pp-info" data-ginfo="${esc(p.name)}">${icon('info', 16)} Alle Infos</button>${goBtn}</div>`,
+      <button class="btn pp-info" data-ginfo="${esc(p.name)}">${icon('info', 16)} Alle Infos</button><button class="btn primary pp-go" data-gnav="${esc(p.name)}">${icon('navigate', 16)} Hinfahren</button></div>`,
       { lon, lat, label: `Parkhaus ${p.name}` });
     popup.getElement().querySelector('[data-ginfo]')?.addEventListener('click', () => openGarageSheet(p.name));
+    popup.getElement().querySelector('[data-gnav]')?.addEventListener('click', () => driveToGarage(p.name));
     return;
   }
   if (hit) {
@@ -798,11 +799,12 @@ function getPosition() {
 
 /** Route Standort → Ziel (OSRM). Daraus bestimmt findEntry() den Start der Suchrunde. */
 async function loadApproach(origin) {
-  state.approach = null;
+  state.approach = null; state.approachRoute = null;
   if (haversine(origin.lon, origin.lat, state.dest.lon, state.dest.lat) < 120) return; // schon da
   try {
     status('Berechne Anfahrt …');
-    state.approach = (await osrmRoute(origin, state.dest)).coords;
+    state.approachRoute = await osrmRoute(origin, state.dest); // {coords, maneuvers} – die Navigation fährt genau diese Anfahrt
+    state.approach = state.approachRoute.coords;
   } catch { /* ohne Anfahrt: Start beim Ziel */ }
 }
 
@@ -825,7 +827,7 @@ async function plan() {
       snapSpots(graph, spotsWithin(state.spots, dest.lon, dest.lat, loadRadius + 50));
       state.graph = graph; state.graphKey = key;
     }
-    state.origin = null; state.approach = null;
+    state.origin = null; state.approach = null; state.approachRoute = null;
     if (opts.startMode === 'auto') {
       // Anfahrt vom Standort zum Ziel: die Suchrunde beginnt dort, wo diese die ersten passenden Plätze erreicht
       status('Bestimme Standort …');
@@ -879,31 +881,6 @@ function routeCoords(route) {
     }
   }
   return coords;
-}
-
-/** Google-Maps-Link mit Wegpunkten entlang der Runde (max. 8 Wegpunkte). */
-function googleMapsUrl(route) {
-  const { edges, segs } = state.graph;
-  const mids = route.map(eid => {
-    const c = segs[edges[eid].seg].coords;
-    return c[Math.floor(c.length / 2)];
-  });
-  const lastEdge = edges[route[route.length - 1]];
-  const end = state.graph.nodes[lastEdge.to];
-  const maxWp = 8;
-  const wps = [];
-  if (mids.length > 1) {
-    const step = Math.max(1, Math.ceil((mids.length - 1) / maxWp));
-    for (let i = 0; i < mids.length - 1 && wps.length < maxWp; i += step) wps.push(mids[i]);
-  }
-  const fmt = ([lon, lat]) => `${lat.toFixed(6)},${lon.toFixed(6)}`;
-  const p = new URLSearchParams({ api: '1', destination: fmt([end.lon, end.lat]), travelmode: 'driving' });
-  if (wps.length) p.set('waypoints', wps.map(fmt).join('|'));
-  return 'https://www.google.com/maps/dir/?' + p.toString();
-}
-
-function garageNavUrl(g) {
-  return 'https://www.google.com/maps/dir/?' + new URLSearchParams({ api: '1', destination: `${g.lat},${g.lon}`, travelmode: 'driving' });
 }
 
 /** Google-Maps-Suche nach dem Parkhaus: zeigt Bewertungen und Fotos (ohne API-Key). */
@@ -1093,7 +1070,7 @@ function openGarageSheet(name) {
       ${row('Betreiberin', esc(i.betreiber || ''))}
     </div>
     <div class="actions sheet-actions">
-      <a class="btn primary" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">${icon('navigate', 18)} Navigation</a>
+      <button class="btn primary" data-gnav="${esc(g.name)}">${icon('navigate', 18)} Hinfahren</button>
       <a class="btn" href="${esc(garageReviewsUrl(g))}" target="_blank" rel="noopener">${icon('star', 16)} Bewertungen &amp; Fotos</a>
       ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">Parkleitsystem</a>` : ''}
     </div>
@@ -1122,6 +1099,7 @@ for (const d of document.querySelectorAll('dialog.modal')) {
   d.addEventListener('click', (e) => { if (e.target === d) closeSheet(d); });  // Tippen auf den Hintergrund
 }
 $('garageDone').addEventListener('click', () => closeSheet($('garageSheet')));
+$('garageBody').addEventListener('click', (e) => { const b = e.target.closest('[data-gnav]'); if (b) driveToGarage(b.dataset.gnav); });
 
 /** Websuche nach den Tarifen eines Parkhauses, wenn wir keinen Preis kennen. */
 function garagePriceSearchUrl(g) {
@@ -1227,11 +1205,11 @@ function renderResult() {
       </div>
       <div class="mixes" aria-label="Parkplätze auf der Runde">${mix}</div>
       <p class="meta start-line">${icon('flag', 15)}<span>${startTxt}</span></p>
-      ${gTip ? `<div class="callout">${icon('clock', 16)}<span>Parkhaus <b>${esc(r.planB.name)}</b> ist wohl schneller: ≈ ${fmtMin(loop.garageSecs)} statt ${fmtMin(loop.expectedTotal)} bis am Ziel.</span></div>` : ''}
+      ${gTip ? `<div class="callout">${icon('clock', 16)}<span>Parkhaus <b>${esc(r.planB.name)}</b> ist wohl schneller: ≈ ${fmtMin(loop.garageSecs)} statt ${fmtMin(loop.expectedTotal)} bis am Ziel.</span>
+        <button class="btn callout-btn" data-act="gnav" data-name="${esc(r.planB.name)}">${icon('navigate', 15)} Stattdessen ins Parkhaus</button></div>` : ''}
       <div class="actions">
         <button class="btn primary grow" data-act="nav">${icon('navigate', 18)} Navigation starten</button>
         ${$('testMode').checked ? `<button class="btn" data-act="sim" aria-label="Testfahrt">${icon('play', 16)}</button>` : ''}
-        <a class="btn" href="${esc(googleMapsUrl(loop.route))}" target="_blank" rel="noopener" aria-label="In Google Maps öffnen">${icon('map', 18)}</a>
       </div>
       <details class="more"><summary>Details${icon('chevron', 14)}</summary>
         <ul>
@@ -1261,7 +1239,7 @@ function renderResult() {
       ${g.info?.kunden ? `<p class="meta free-low">Nur für Kunden</p>` : ''}
       ${limited ? `<p class="meta free-low">${icon('clock', 14)} ${esc(g.info.oeffnung)}</p>` : ''}
       <div class="actions">
-        <a class="btn grow" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">${icon('navigate', 16)} Navigation</a>
+        <button class="btn grow${primary ? ' primary' : ''}" data-act="gnav" data-name="${esc(g.name)}">${icon('navigate', 16)} Hinfahren</button>
       </div>
     </div>`;
   };
@@ -1312,9 +1290,10 @@ async function startNav(simulate) {
   // Testfahrt: Anfahrt aus ca. 1 km Entfernung (vom HB, oder vom Stauffacher wenn das Ziel beim HB ist)
   const simOrigin = haversine(state.dest.lon, state.dest.lat, 8.5402, 47.3779) > 700 ? { lon: 8.5402, lat: 47.3779 } : { lon: 8.5290, lat: 47.3730 };
   // Die Runde soll dort beginnen, wo man ankommt: Anfahrt bestimmen, falls noch nicht bekannt
-  const keepApproach = state.approach;
+  const keep = { approach: state.approach, approachRoute: state.approachRoute };
+  // Anfahrt ab dem aktuellen Standort (neu berechnet – man ist evtl. seit dem Planen unterwegs)
   if (simulate) { await loadApproach(simOrigin); replan(); }
-  else if ($('startMode').value === 'auto' && !state.approach) {
+  else if ($('startMode').value === 'auto') {
     const pos = await getPosition();
     if (pos) { state.origin = pos; await loadApproach(pos); replan(); }
   }
@@ -1323,7 +1302,7 @@ async function startNav(simulate) {
   if (!r?.loop?.route.length) return;
   nav?.stop();
   nav = startNavigation({
-    map, setData, dest: state.dest, loop: r.loop, graph: state.graph, planB: r.planB, simulate,
+    map, setData, dest: state.dest, loop: r.loop, graph: state.graph, planB: r.planB, simulate, approach: state.approachRoute,
     simSpeed: +new URLSearchParams(location.search).get('simspeed') || 1, // nur zum Testen: ?simspeed=8
     simOrigin,
     status: (msg, ms) => status(msg, { ms: ms || 0 }),
@@ -1332,8 +1311,35 @@ async function startNav(simulate) {
     duration: readOpts().duration,
     onExit: ({ parked } = {}) => {
       nav = null;
-      if (simulate) { state.approach = keepApproach; if (!parked) replan(); } // Testfahrt-Anfahrt nicht behalten
+      if (simulate) { Object.assign(state, keep); if (!parked) replan(); } // Testfahrt-Anfahrt nicht behalten
       if (parked) { clearDestination(); setSheet(1); } else if (state.result) renderResult(); },
+  });
+}
+
+/**
+ * Parkhaus direkt als Ziel: Navigation in der App bis zur Einfahrt (statt Suchrunde, ohne Google Maps).
+ * Im Testmodus als simulierte Fahrt.
+ */
+function driveToGarage(name) {
+  const g = state.garages.find(x => x.name === name);
+  if (!g) return;
+  try { speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch { /* keine Sprachausgabe */ }
+  closePopup();
+  if ($('garageSheet').open) closeSheet($('garageSheet'));
+  const simulate = $('testMode').checked;
+  const dest = state.dest || { lon: g.lon, lat: g.lat, label: g.name };
+  const simOrigin = haversine(g.lon, g.lat, 8.5402, 47.3779) > 700 ? { lon: 8.5402, lat: 47.3779 } : { lon: 8.5290, lat: 47.3730 };
+  const walk = haversine(g.lon, g.lat, dest.lon, dest.lat) * 1.25;
+  nav?.stop();
+  nav = startNavigation({
+    map, setData, dest, loop: null, graph: state.graph, planB: { ...g, walk }, garageOnly: true, simulate, simOrigin,
+    simSpeed: +new URLSearchParams(location.search).get('simspeed') || 1,
+    status: (msg, ms) => status(msg, { ms: ms || 0 }),
+    replanLoop, spotAt, duration: readOpts().duration,
+    onExit: ({ parked } = {}) => {
+      nav = null;
+      if (parked) { clearDestination(); setSheet(1); } else if (state.result) renderResult();
+    },
   });
 }
 
@@ -1372,6 +1378,7 @@ $('results').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'clear') clearDestination();
   if (act === 'ginfo') openGarageSheet(e.target.closest('[data-name]').dataset.name);
+  if (act === 'gnav') driveToGarage(e.target.closest('[data-name]').dataset.name);
   if (act === 'car-ics') downloadReminder();
   if (act === 'car-done') { clearParked(); renderHome(); setSheet(0); }
   if (act === 'car-show') { const r = getParked(); if (r) map.flyTo({ center: [r.lon, r.lat], zoom: 17, duration: reduceMotion.matches ? 0 : 800 }); }

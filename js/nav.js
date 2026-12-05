@@ -164,7 +164,7 @@ export function startNavigation(ctx) {
 
   const s = {
     path: null, along: 0, offCount: 0, pos: null, heading: 0, busy: false,
-    announced: new Map(), driven: new Set(), extraWalk: 0, mode: 'loop', stopped: false,
+    announced: new Map(), driven: new Set(), extraWalk: 0, mode: 'loop', stopped: false, follow: true,
     muted: readMuted(), watchId: null, simTimer: null, wakeLock: null, loop: ctx.loop, graph: ctx.graph,
   };
 
@@ -179,6 +179,8 @@ export function startNavigation(ctx) {
   renderMute();
   $('navParked').innerHTML = `${svg('check', 22)} Parkiert`;
   $('navPlanB').innerHTML = `<span class="pbadge" aria-hidden="true">P</span> Plan B`;
+  $('navPlanB').style.display = ctx.garageOnly ? 'none' : ''; // schon unterwegs zum Parkhaus
+  requestAnimationFrame(() => document.documentElement.style.setProperty('--nav-bottom-h', `${document.querySelector('.nav-bottom')?.offsetHeight || 124}px`));
   $('navStop').innerHTML = svg('x', 24);
   // Testfahrt: Tempo auf dem Handy umschaltbar (1× / 4× / 8×)
   s.simSpeed = ctx.simSpeed || 1;
@@ -219,10 +221,30 @@ export function startNavigation(ctx) {
   }
 
   async function buildInitial(origin) {
+    if (ctx.garageOnly) { // Parkhaus direkt als Ziel gewählt (statt Suchrunde)
+      status('Berechne Weg zum Parkhaus …');
+      const from = origin || { lon: ctx.dest.lon, lat: ctx.dest.lat };
+      try {
+        const a = await osrmRoute(from, ctx.planB);
+        await setRoute([{ kind: 'garage', coords: a.coords, maneuvers: a.maneuvers }], 'garage');
+        speak(`Navigation gestartet. Ich führe dich zum Parkhaus ${ctx.planB.name}.`);
+      } catch {
+        status('Routing nicht erreichbar – bitte später nochmals versuchen', 5000);
+        stop();
+      }
+      return;
+    }
     const loopP = loopPart(s.graph, s.loop.route);
     const parts = [];
     const start = loopP.coords[0];
-    if (origin && haversine(origin.lon, origin.lat, start[0], start[1]) > 60) {
+    // Anfahrt = die echte Route Standort → Ziel bis zum Start der Runde. So geht die Runde in derselben
+    // Richtung weiter, in der man ohnehin fährt (kein Umweg/Kreis, um den Startpunkt "richtig herum" zu erreichen).
+    const ap = ctx.approach;
+    if (ap && origin && haversine(origin.lon, origin.lat, ap.coords[0][0], ap.coords[0][1]) < 300) {
+      const idx = ap.coords.findIndex(c => haversine(c[0], c[1], start[0], start[1]) < 25);
+      if (idx > 0) parts.push({ kind: 'approach', coords: [...ap.coords.slice(0, idx + 1), start], maneuvers: ap.maneuvers.filter(m => m.idx < idx) });
+    }
+    if (!parts.length && origin && haversine(origin.lon, origin.lat, start[0], start[1]) > 60) {
       status('Berechne Anfahrt …');
       try {
         const a = await osrmRoute(origin, { lon: start[0], lat: start[1] });
@@ -264,10 +286,28 @@ export function startNavigation(ctx) {
     if (headingHint != null && !Number.isNaN(headingHint)) s.heading = headingHint;
     else if (prev && haversine(prev.lon, prev.lat, pos.lon, pos.lat) > 3) s.heading = bearing([prev.lon, prev.lat], [pos.lon, pos.lat]);
     puck.setLngLat([pos.lon, pos.lat]).setRotation(s.heading).addTo(map);
-    const cam = { center: [pos.lon, pos.lat], bearing: s.heading, zoom: 17, pitch: 50, padding: { top: 120, bottom: 260, left: 0, right: 0 } };
-    if (reduceMotion.matches) map.jumpTo(cam); else map.easeTo({ ...cam, duration: 900 });
+    if (s.follow) followCam(900);
     update();
   }
+
+  // ---------- Kamera: folgt dem Auto, bis man die Karte selbst verschiebt (dann Knopf "Zentrieren", wie bei Google Maps)
+  function followCam(duration) {
+    if (!s.pos) return;
+    const cam = { center: [s.pos.lon, s.pos.lat], bearing: s.heading, zoom: Math.max(16, Math.min(18, map.getZoom())), pitch: 50, padding: { top: 120, bottom: 260, left: 0, right: 0 } };
+    if (reduceMotion.matches || !duration) map.jumpTo(cam); else map.easeTo({ ...cam, duration });
+  }
+  function setFollow(on) {
+    s.follow = on;
+    $('navRecenter').hidden = on;
+    if (on) followCam(600);
+  }
+  const onUserMove = (e) => { if (e.originalEvent && !s.stopped) setFollow(false); };
+  map.on('dragstart', onUserMove);
+  map.on('rotatestart', onUserMove);
+  map.on('pitchstart', onUserMove);
+  $('navRecenter').innerHTML = `${svg('navigate', 18)} Zentrieren`;
+  $('navRecenter').onclick = () => setFollow(true);
+  $('navRecenter').hidden = true;
 
   function markDriven(range) {
     // grob: alle Segmente der Runde, deren Anteil schon passiert ist
@@ -397,8 +437,7 @@ export function startNavigation(ctx) {
       speak(`Plan B. Ich führe dich zum Parkhaus ${ctx.planB.name}.`);
       status(null);
     } catch {
-      status('Routing nicht erreichbar – Google Maps öffnen', 4000);
-      window.open(`https://www.google.com/maps/dir/?api=1&destination=${ctx.planB.lat},${ctx.planB.lon}&travelmode=driving`, '_blank');
+      status('Routing nicht erreichbar – bitte nochmals versuchen', 4000);
     }
   }
 
@@ -499,6 +538,8 @@ export function startNavigation(ctx) {
 
   function stop() {
     s.stopped = true;
+    map.off('dragstart', onUserMove); map.off('rotatestart', onUserMove); map.off('pitchstart', onUserMove);
+    $('navRecenter').hidden = true;
     stopTracking();
     try { s.wakeLock?.release(); } catch { /* egal */ }
     document.removeEventListener('visibilitychange', onVisible);
@@ -529,6 +570,7 @@ export function startNavigation(ctx) {
       if (!origin) status('Kein Standort – starte direkt mit der Suchrunde', 3000);
     }
     await buildInitial(origin);
+    if (s.stopped || !s.path) return; // z.B. Routing nicht erreichbar
     status(null);
     const first = s.path.coords[0];
     onPosition(origin || { lon: first[0], lat: first[1] });

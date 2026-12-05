@@ -619,3 +619,21 @@ details.tarif summary::-webkit-details-marker { display: none; }
 details.more > summary::after { display: none; }
 @media (max-width: 819px) { html[data-sheet="2"] body.panel-open .credits { opacity: 0; pointer-events: none; } }
 .tariff-rows div.wide { grid-column: 1 / -1; }
+.callout { flex-wrap: wrap; }
+.callout > span { flex: 1 1 0; min-width: 0; }
+.callout-btn {
+  flex: 1 1 100%; margin-top: 8px; min-height: 40px; font-weight: 600;
+  background: color-mix(in srgb, #f59e0b 22%, var(--bg)); border-color: transparent; color: var(--fg);
+}
+.callout-btn .ic { color: #d97706; }
+body.navigating .credits { bottom: calc(max(10px, env(safe-area-inset-bottom)) + var(--nav-bottom-h, 124px) + 8px); }
+/* Navigation: "Zentrieren" erscheint erst, wenn man die Karte selbst verschoben hat */
+.nav-recenter {
+  position: absolute; left: max(12px, env(safe-area-inset-left)); z-index: 2;
+  bottom: calc(max(10px, env(safe-area-inset-bottom)) + var(--nav-bottom-h, 124px) + 10px);
+  display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); padding: 0 16px; border: 0; border-radius: 999px;
+  font: inherit; font-weight: 600; color: var(--accent); background: var(--bg); box-shadow: var(--shadow); cursor: pointer;
+  animation: pop-in .25s var(--ease);
+}
+.nav-recenter[hidden] { display: none; }
+@media (min-width: 820px) { .nav-recenter { left: 16px; } }

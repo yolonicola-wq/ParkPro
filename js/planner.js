@@ -42,11 +42,11 @@ const TURN_DELAY = 4;        // s pro Kreuzung
 const WALK_SPEED = 1.3;      // m/s
 const DETOUR = 1.25;         // Luftlinie -> Fussweg (nur noch für Parkhäuser)
 const MAX_DETOUR = 1.6;      // Fussweg über das Strassennetz höchstens so viel länger als Luftlinie (Fusswege/Treppen fehlen im Netz)
-const WALK_WEIGHT = 1.5;     // eine Minute zu Fuss "kostet" mehr als eine Minute im Auto
+const WALK_WEIGHT = 1.8;     // eine Minute zu Fuss "kostet" mehr als eine Minute im Auto (lieber länger suchen als weit laufen)
 const PARK_STREET = 45;      // s fürs Einparken
 const PARK_GARAGE = 120;     // s Einfahrt, Ticket, Rampe
 const CORRELATION = 0.6;     // Abhängigkeit der Plätze innerhalb eines Abschnitts
-const REUSE_PENALTY = 25;   // s Strafe pro doppelt gefahrenem Abschnitt (der Nutzer will das nicht)
+const REUSE_PENALTY = 8;    // s pro doppelt gefahrenem Abschnitt: lieber nochmals durch eine Strasse (oder Sackgasse) als weit laufen
 const NO_FALLBACK = 900;     // s wenn kein Parkhaus erlaubt ist: "weiter suchen"
 const BEAM = 250;
 const MAX_STEPS = 90;
@@ -179,7 +179,9 @@ function garageTime(node, garage) {
 function fallbackCost(node, garage, opts) {
   if (!garage || !opts.allowGarage) return NO_FALLBACK;
   const drive = haversine(node.lon, node.lat, garage.lon, garage.lat) * 1.4 / DRIVE_SPEED;
-  return drive + PARK_GARAGE + garage.walk / WALK_SPEED * WALK_WEIGHT + opts.garagePenalty;
+  // Preis zählt wie bei Gebührenplätzen (1 CHF ~ 20 s); unbekannt -> ~CHF 4/h
+  const price = garage.price ?? 4 * Math.max(1, opts.duration / 60);
+  return drive + PARK_GARAGE + garage.walk / WALK_SPEED * WALK_WEIGHT + price * 20 + opts.garagePenalty;
 }
 
 /** Beam Search nach der besten Suchrunde ab startNode. */
@@ -307,16 +309,25 @@ export function findEntry(graph, coords, dest, opts) {
     }
     return best;
   };
+  // Passende Plätze (in Gehdistanz) mit ihrem Abschnitt – der Start richtet sich nach dem ersten echten Platz,
+  // nicht nach dem Abschnitt (Quai-Abschnitte zwischen zwei Kreuzungen können mehrere hundert Meter lang sein).
+  const spotPts = hot.flatMap(s => s.val.spots.map(sp => { const [x, y] = proj.toXY(sp.lon, sp.lat); return { x, y, s }; }));
   for (let i = 0; i < pts.length; i++) {
     const toDest = haversine(pts[i][0], pts[i][1], dest.lon, dest.lat);
     if (toDest > (graph.radius || 750) - 30) continue;
-    let hit = null;
-    for (const s of hot) if (segDist(s, xy[i]) < 12) { hit = s; break; }
-    if (hit) {
-      // Einfahrt in den Abschnitt: der Endknoten, der weiter vom Punkt kurz danach entfernt ist (dort kommt man an)
-      const ahead = xy[Math.min(xy.length - 1, i + 3)];
-      const node = nodeDist(hit.a, ahead) > nodeDist(hit.b, ahead) ? hit.a : hit.b;
-      return { node, edge: arrivingEdge(node, i), reason: 'spots', name: hit.name || '', distToDest: toDest };
+    const near = spotPts.find(p => Math.hypot(p.x - xy[i][0], p.y - xy[i][1]) < 20 && segDist(p.s, xy[i]) < 12);
+    if (near) {
+      const hit = near.s;
+      // Fahrtrichtung im Abschnitt: hinten = Knoten weiter weg vom Punkt kurz danach
+      const aheadPt = xy[Math.min(xy.length - 1, i + 3)];
+      const behind = nodeDist(hit.a, aheadPt) > nodeDist(hit.b, aheadPt) ? hit.a : hit.b;
+      const ahead = behind === hit.a ? hit.b : hit.a;
+      if (nodeDist(behind, xy[i]) <= 120) {
+        return { node: behind, edge: arrivingEdge(behind, i), reason: 'spots', name: hit.name || '', distToDest: toDest };
+      }
+      // Kreuzung liegt weit zurück: Runde erst am nächsten Knoten beginnen, man kommt über diesen Abschnitt an
+      const e = edges.find(x => x.seg === hit.id && x.to === ahead);
+      return { node: ahead, edge: e ? e.id : arrivingEdge(ahead, i), reason: 'spots', name: hit.name || '', distToDest: toDest };
     }
     if (toDest <= opts.maxWalk) {
       let node = -1, bd = Infinity;
