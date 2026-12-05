@@ -76,6 +76,24 @@ export function streetPrice(minutes, high) {
   return Math.round(p * 100) / 100;
 }
 
+// ---------------------------------------------------------------- Ladestationen (BFE)
+/** Öffentliche Ladestationen (tools/build-charging.ps1). [{n, a, lon, lat, op, pay, h24, e:[[evseId, kW, Stecker]]}] */
+export async function loadCharging() {
+  try {
+    const res = await fetch('data/charging.json');
+    return res.ok ? (await res.json()).s : [];
+  } catch { return []; }
+}
+/** Live-Status aller Ladepunkte der Schweiz (BFE, ~170 KB komprimiert). Map EvseID -> Available|Occupied|OutOfService|Unknown */
+export async function loadChargingStatus(ids) {
+  const res = await fetch('https://data.geo.admin.ch/ch.bfe.ladestellen-elektromobilitaet/status/oicp/ch.bfe.ladestellen-elektromobilitaet.json');
+  if (!res.ok) throw new Error('Ladestatus nicht erreichbar');
+  const j = await res.json();
+  const m = new Map();
+  for (const op of j.EVSEStatuses || []) for (const r of op.EVSEStatusRecord || []) if (ids.has(r.EvseID)) m.set(r.EvseID, r.EVSEStatus);
+  return m;
+}
+
 /** Tarife & Infos der PLS-Parkhäuser (tools/build-garage-info.ps1), Map pls-id -> info. */
 export async function loadGarageInfo() {
   const res = await fetch('data/garage-info.json');
@@ -148,4 +166,11 @@ export function spotsWithin(spots, lon, lat, radiusM) {
     if (haversine(lon, lat, s.lon, s.lat) <= radiusM) out.push(s);
   }
   return out;
+}
+
+/** Anzeigename einer Ladestation: interne Codes wie "2_211" durch die Adresse ersetzen. */
+export function chargingName(st) {
+  const n = String(st.n || '').trim();
+  const looksLikeCode = !n || !/[a-zäöü]{3}/i.test(n) || /^[A-Z]{2}\*/.test(n);
+  return looksLikeCode ? (st.a || st.op || 'Ladestation') : n;
 }

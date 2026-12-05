@@ -162,6 +162,7 @@ export function rankGarages(garages, live, dest, opts) {
     else score += 600 * Math.exp(-l.free / 12);  // wenige freie Plätze -> bis man dort ist, evtl. voll (13 frei: +200 s, 80 frei: +1 s)
     if (full) score += 10000;
     if (tooLow || tooShort) score += 20000;
+    if (opts.evMode && g.elektro > 0) score -= 240; // E-Auto: Parkhaus mit Ladeplätzen bevorzugen
     if (g.info?.kunden) score += 300; // nur für Kunden – als Plan B für Besucher weniger geeignet
     list.push({ ...g, walk, live: l, full, tooLow, score, price });
   }

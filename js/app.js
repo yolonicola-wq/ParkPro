@@ -1,4 +1,4 @@
-import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF } from './data.js';
+import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF, loadCharging, loadChargingStatus, chargingName } from './data.js';
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
 import { evaluateSegments, rankGarages, planSearchLoop, pickStart, autoPressure } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
@@ -24,6 +24,7 @@ const state = {
 // ---------------------------------------------------------------- Einstellungen
 function readOpts() {
   const cats = [...document.querySelectorAll('#catChips input:checked')].map(i => +i.value);
+  if ($('evMode').checked) cats.push(4); // E-Ladeplätze an der Strasse
   const p = $('pressure').value;
   const h = parseFloat($('carHeight').value);
   return {
@@ -32,6 +33,7 @@ function readOpts() {
     maxWalk: +$('maxWalk').value,
     allowGarage: $('allowGarage').checked,
     preferFree: $('preferFree').checked,
+    evMode: $('evMode').checked,
     pressure: p === 'auto' ? autoPressure() : p,
     pressureAuto: p === 'auto',
     carHeight: Number.isFinite(h) ? h : null,
@@ -47,7 +49,7 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       cats: readOpts().cats, duration: $('duration').value, maxWalk: $('maxWalk').value,
-      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, testMode: $('testMode').checked, pressure: $('pressure').value,
+      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, testMode: $('testMode').checked, evMode: $('evMode').checked, pressure: $('pressure').value,
       carHeight: $('carHeight').value, startMode: $('startMode').value,
     }));
   } catch { /* Speicher nicht verfügbar */ }
@@ -61,6 +63,7 @@ function restoreSettings() {
   if (s.allowGarage != null) $('allowGarage').checked = s.allowGarage;
   if (s.preferFree != null) $('preferFree').checked = s.preferFree;
   if (s.testMode != null) $('testMode').checked = s.testMode;
+  if (s.evMode != null) $('evMode').checked = s.evMode;
 }
 
 // ---------------------------------------------------------------- Status
@@ -281,9 +284,74 @@ map.on('style.load', () => {
     },
     paint: { 'text-color': '#ffffff' },
   });
+  // Ladestationen (nur im E-Auto-Modus sichtbar): Quadrat mit Blitz-Farbe nach Live-Status
+  if (!map.getSource('charging')) map.addSource('charging', { type: 'geojson', data: mapData.charging || empty });
+  map.addLayer({
+    id: 'charging', type: 'circle', source: 'charging', minzoom: 12,
+    layout: { visibility: $('evMode').checked ? 'visible' : 'none' },
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 5, 16, 10],
+      'circle-color': ['match', ['get', 'state'], 'free', '#0d9488', 'busy', '#dc2626', 'off', '#6b7280', '#64748b'],
+      'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2,
+    },
+  });
+  map.addLayer({
+    id: 'charging-labels', type: 'symbol', source: 'charging', minzoom: 14,
+    layout: { visibility: $('evMode').checked ? 'visible' : 'none', 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 10, 'text-allow-overlap': true },
+    paint: { 'text-color': '#ffffff' },
+  });
   applySpotStyle();
+  // Quellenangabe auf dem Handy zugeklappt starten (bleibt über ⓘ erreichbar)
+  document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
   markMapReady();
 });
+
+// ---------------------------------------------------------------- E-Auto: Ladestationen
+function chargingCounts(st) {
+  let free = 0, busy = 0, off = 0, known = 0;
+  for (const [id] of st.e) {
+    const s = state.evStatus?.get(id);
+    if (s === 'Available') { free++; known++; } else if (s === 'Occupied') { busy++; known++; } else if (s === 'OutOfService') { off++; known++; }
+  }
+  const kw = Math.max(...st.e.map(e => e[1] || 0));
+  const plugs = [...new Set(st.e.flatMap(e => String(e[2] || '').split('/')).filter(Boolean))].join(', ');
+  return { free, busy, off, known, total: st.e.length, kw, plugs, state: !known ? 'unknown' : free ? 'free' : busy ? 'busy' : 'off' };
+}
+function renderCharging() {
+  setData('charging', {
+    type: 'FeatureCollection',
+    features: (state.charging || []).map((st, i) => {
+      const c = chargingCounts(st);
+      return { type: 'Feature', geometry: { type: 'Point', coordinates: [st.lon, st.lat] }, properties: { i, state: c.state, label: c.known ? String(c.free) : 'E' } };
+    }),
+  });
+}
+let evAt = 0;
+async function refreshCharging() {
+  if (!$('evMode').checked || document.hidden || !state.charging?.length) return;
+  evAt = Date.now();
+  try {
+    state.evStatus = await loadChargingStatus(new Set(state.charging.flatMap(st => st.e.map(e => e[0]))));
+    renderCharging();
+    if (state.result && !nav) renderResult();
+  } catch { /* ohne Live-Status: Stationen trotzdem zeigen */ }
+}
+function applyEvMode() {
+  const on = $('evMode').checked;
+  for (const l of ['charging', 'charging-labels']) if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', on ? 'visible' : 'none');
+  if (on && Date.now() - evAt > LIVE_EVERY) refreshCharging();
+}
+setInterval(refreshCharging, 2 * 60 * 1000);
+
+function chargingPopupHtml(st) {
+  const c = chargingCounts(st);
+  const status = c.known
+    ? `<b class="${c.free ? 'free-ok' : 'free-full'}">${c.free} von ${c.total} frei</b>${c.off ? ` · ${c.off} ausser Betrieb` : ''}`
+    : `${c.total} Ladepunkte · Status unbekannt`;
+  return `<div class="pp"><b><span class="dot" style="--c:#0d9488"></span>${esc(chargingName(st))}</b>
+    <p>${status}</p><p>bis ${c.kw} kW · ${esc(c.plugs)}${st.pay ? ' · kostenpflichtig' : ''}</p>
+    <p>${esc(st.op)}${st.a ? ` · ${esc(st.a)}` : ''}</p>${goBtn}</div>`;
+}
 
 /** Ohne Route: Parkplätze deutlich zeigen (Karte erkunden). Mit Route: zurücknehmen, die Runde steht im Vordergrund. */
 function applySpotStyle() {
@@ -307,6 +375,12 @@ function openPopup(lngLat, html, target) {
   popup = new maplibregl.Popup({ offset: 14, closeButton: false, maxWidth: '280px', className: 'pp-popup' })
     .setLngLat(lngLat).setHTML(html).addTo(map);
   const el = popup.getElement();
+  // ✕ zum Schliessen (oben rechts, 44 pt Trefferfläche)
+  const x = document.createElement('button');
+  x.type = 'button'; x.className = 'pp-close'; x.setAttribute('aria-label', 'Schliessen');
+  x.innerHTML = icon('x', 16);
+  x.addEventListener('click', (ev) => { ev.stopPropagation(); closePopup(); });
+  el.querySelector('.maplibregl-popup-content')?.prepend(x);
   el.querySelector('[data-act="go"]')?.addEventListener('click', () => {
     closePopup();
     setDestination(target);
@@ -378,13 +452,20 @@ map.on('click', async (e) => {
   if (nav) return;
   const pad = 14; // Fingerbreite
   const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
-  const layers = ['garages', 'routeSpots', 'spots'].filter(l => map.getLayer(l));
+  const layers = ['charging', 'garages', 'routeSpots', 'spots'].filter(l => map.getLayer(l) && map.getLayoutProperty(l, 'visibility') !== 'none');
   const hit = map.queryRenderedFeatures(box, { layers })[0];
+  if (hit?.layer.id === 'charging') {
+    const st = state.charging[+hit.properties.i];
+    openPopup([st.lon, st.lat], chargingPopupHtml(st), { lon: st.lon, lat: st.lat, label: `Ladestation ${chargingName(st)}` });
+    return;
+  }
   if (hit?.layer.id === 'garages') {
     const p = hit.properties;
     const [lon, lat] = hit.geometry.coordinates;
-    openPopup([lon, lat], `<div class="pp"><b><span class="pbadge" aria-hidden="true">P</span> ${esc(p.name)}</b><p>${esc(p.info)}</p>${goBtn}</div>`,
+    openPopup([lon, lat], `<div class="pp"><b><span class="pbadge" aria-hidden="true">P</span> ${esc(p.name)}</b><p>${esc(p.info)}</p>
+      <button class="btn pp-info" data-ginfo="${esc(p.name)}">${icon('info', 16)} Alle Infos</button>${goBtn}</div>`,
       { lon, lat, label: `Parkhaus ${p.name}` });
+    popup.getElement().querySelector('[data-ginfo]')?.addEventListener('click', () => openGarageSheet(p.name));
     return;
   }
   if (hit) {
@@ -406,18 +487,20 @@ map.on('click', async (e) => {
     target.label = addr;
   }
 });
-for (const l of ['garages', 'spots', 'routeSpots']) {
+for (const l of ['charging', 'garages', 'spots', 'routeSpots']) {
   map.on('mouseenter', l, () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', l, () => { map.getCanvas().style.cursor = ''; });
 }
 
 // ---------------------------------------------------------------- Daten laden
+async function loadChargingAndTariffs() { await loadTariffZones(); return loadCharging(); }
 const dataReady = (async () => {
   try {
     status('Lade Parkplatzdaten …');
     [state.spots, state.garages] = await Promise.all([loadParking(), loadGarages()]);
     await attachGarageHeights(state.garages).catch(() => {}); // Einfahrtshöhen aus OSM (optional)
-    const [info, manual] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo(), loadTariffZones()]);
+    const [info, manual, charging] = await Promise.all([loadGarageInfo().catch(() => ({})), loadManualGarageInfo(), loadChargingAndTariffs()]);
+    state.charging = charging;
     for (const s of state.spots) if (s.cat === 2) s.high = isHighTariff(s.lon, s.lat); // Hochtarifzone?
     for (const g of state.garages) {
       // Parkleitsystem zuerst; fehlen dort Preise, ergänzen die recherchierten Angaben (z.B. Helvetiaplatz)
@@ -439,6 +522,8 @@ Promise.all([dataReady, mapReady]).then(() => {
     features: state.spots.map(s => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { cat: s.cat, dauer: s.dauer } })),
   });
   renderGarages();
+  renderCharging();
+  applyEvMode();
 });
 
 // Live-Belegung der Parkhäuser: alle 2 min – aber nur, solange die App sichtbar ist (Akku, Datenvolumen).
@@ -460,6 +545,7 @@ setInterval(refreshLive, LIVE_EVERY);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   if (Date.now() - liveAt > LIVE_EVERY) refreshLive(); // zurück in der App: sofort aktualisieren, falls veraltet
+  if (Date.now() - evAt > LIVE_EVERY) refreshCharging();
   applyMapStyle();
   if (!state.dest && !nav) renderHome(); // Auto-Countdown aktualisieren
 });
@@ -794,6 +880,69 @@ function garageReviewsUrl(g) {
   return 'https://www.google.com/maps/search/?' + new URLSearchParams({ api: '1', query: `Parkhaus ${g.name}, ${g.adresse}, Zürich` });
 }
 
+// ---------------------------------------------------------------- Parkhaus-Details (ⓘ)
+function openGarageSheet(name) {
+  const g = state.garages.find(x => x.name === name);
+  if (!g) return;
+  closePopup();
+  const i = g.info || {};
+  const l = g.pls ? state.live?.get(g.pls) : null;
+  const want = +$('duration').value;
+  const carH = parseFloat($('carHeight').value);
+  const row = (k, v) => (v ? `<div class="row-item"><span>${k}</span><span class="row-val">${v}</span></div>` : '');
+
+  // Belegung
+  let occ = '<p class="meta">Keine Live-Belegung (nicht am Parkleitsystem angeschlossen).</p>';
+  if (l) {
+    const used = g.plaetze ? Math.max(0, Math.min(1, 1 - (l.free ?? 0) / g.plaetze)) : null;
+    const cls = !l.open || l.free === 0 ? 'free-full' : l.free < 10 ? 'free-low' : 'free-ok';
+    occ = `<p class="car-left ${cls}">${!l.open ? 'geschlossen' : l.free === 0 ? 'voll' : `${l.free} von ${g.plaetze} frei`}</p>
+      ${used != null ? `<div class="occ-bar" role="img" aria-label="${Math.round(used * 100)} % belegt"><i style="width:${Math.round(used * 100)}%"></i></div>` : ''}
+      <p class="meta">Live vom Parkleitsystem${l.updated ? `, Stand ${fmtClock(l.updated)}` : ''}</p>`;
+  }
+
+  // Preise
+  const durs = [[30, '30 min'], [60, '1 h'], [120, '2 h'], [180, '3 h'], [240, '4 h'], [480, '8 h'], [1440, 'ganzer Tag']];
+  const prices = durs.map(([m, t]) => [m, t, garagePrice(i, m)]).filter(([, , p]) => p != null);
+  const priceHtml = prices.length
+    ? `<div class="price-grid">${prices.map(([m, t, p]) => `<div class="${m === want ? 'is-want' : ''}"><span>${t}</span><b>${p === 0 ? 'gratis' : `CHF ${fmtChf(p)}`}</b></div>`).join('')}</div>`
+    : `<p class="meta">Keine Tarife veröffentlicht.</p><a class="btn" href="${esc(garagePriceSearchUrl(g))}" target="_blank" rel="noopener">${icon('search', 16)} Preise suchen</a>`;
+
+  const heightWarn = g.maxheight && Number.isFinite(carH) && carH > g.maxheight ? ` <b class="free-full">– zu niedrig für dein Auto (${carH} m)</b>` : '';
+  const walk = state.dest ? Math.round(haversine(g.lon, g.lat, state.dest.lon, state.dest.lat) * 1.25) : null;
+
+  $('garageTitle').textContent = g.name;
+  $('garageBody').innerHTML = `
+    ${i.kunden ? '<p class="nav-hint">Kundenparkplatz – nur beim Einkauf</p>' : ''}
+    <h3 class="sec">Belegung</h3><div class="group pad">${occ}</div>
+    <h3 class="sec">Preise${want < 1440 ? ` · deine Parkdauer ${durationLabel(want)} markiert` : ''}</h3>
+    <div class="group pad">${priceHtml}
+      ${i.normalText ? `<details class="tarif"><summary>Ganzer Tarif</summary><p><b>Normal:</b> ${esc(i.normalText)}</p>
+        ${i.nacht ? `<p><b>Nacht:</b> ${esc(i.nacht)}</p>` : ''}${i.sonntag ? `<p><b>Sonn-/Feiertage:</b> ${esc(i.sonntag)}</p>` : ''}</details>` : ''}
+    </div>
+    <h3 class="sec">Infos</h3>
+    <div class="group">
+      ${row('Adresse', esc(g.adresse))}
+      ${walk != null ? row('Zu Fuss zum Ziel', `${fmtDist(walk)} (≈ ${fmtMin(walk / 1.3)})`) : ''}
+      ${row('Öffnungszeiten', esc(i.oeffnung || ''))}
+      ${row('Einfahrtshöhe', g.maxheight ? `max. ${g.maxheight} m${heightWarn}` : 'unbekannt')}
+      ${row('Plätze', g.plaetze ? String(g.plaetze) : '')}
+      ${row('E-Ladeplätze', g.elektro ? String(g.elektro) : '')}
+      ${row('Behindertenplätze', g.behinderte ? String(g.behinderte) : '')}
+      ${row('Betreiberin', esc(i.betreiber || ''))}
+      ${i.besonderes ? `<div class="row-item column"><span>Besonderes</span><span class="row-val left">${esc(i.besonderes)}</span></div>` : ''}
+    </div>
+    <div class="actions sheet-actions">
+      <a class="btn primary" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">${icon('navigate', 18)} Navigation</a>
+      <a class="btn" href="${esc(garageReviewsUrl(g))}" target="_blank" rel="noopener">${icon('star', 16)} Bewertungen &amp; Fotos</a>
+      ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">Parkleitsystem</a>` : ''}
+    </div>
+    <p class="sec-foot">Quelle: ${i.quelle ? `<a href="${esc(i.quelle)}" target="_blank" rel="noopener">${esc(new URL(i.quelle).hostname.replace(/^www\./, ''))}</a>` : g.pls ? '<a href="https://www.pls-zh.ch" target="_blank" rel="noopener">Parkleitsystem Zürich</a>' : 'Stadt Zürich'}${i.geprueft ? `, geprüft ${esc(new Date(i.geprueft).toLocaleDateString('de-CH'))}` : ''}</p>`;
+  $('garageSheet').showModal();
+}
+$('garageDone').addEventListener('click', () => $('garageSheet').close());
+$('garageSheet').addEventListener('click', (e) => { if (e.target === $('garageSheet')) $('garageSheet').close(); });
+
 /** Websuche nach den Tarifen eines Parkhauses, wenn wir keinen Preis kennen. */
 function garagePriceSearchUrl(g) {
   return 'https://www.google.com/search?' + new URLSearchParams({ q: `Parkhaus ${g.name} ${g.adresse} Zürich Tarife` });
@@ -900,20 +1049,9 @@ function renderResult() {
       <p class="meta"><span class="${cls}">${esc(s.text)}</span> · ${g.plaetze} Plätze · ${fmtDist(g.walk)} zu Fuss (≈ ${fmtMin(g.walk / 1.3)})</p>
       <p class="meta">${g.price != null ? `<b class="price">${g.price === 0 ? 'gratis' : `≈ CHF ${fmtChf(g.price)}`}</b> für ${esc(durationLabel(opts.duration))} · ` : 'Preis unbekannt · '}${g.maxheight ? `Einfahrt max. ${g.maxheight} m` : 'Höhe unbekannt'}${g.elektro ? ` · ${g.elektro} E-Plätze` : ''}</p>
       <p class="meta">${esc(g.adresse)}${g.info?.oeffnung && !/durchgehend|24 ?h|24 Stunden/i.test(g.info.oeffnung) ? ` · <span class="free-low">${esc(g.info.oeffnung)}</span>` : ''}</p>
-      ${g.info ? `<details class="tarif"><summary>Tarife &amp; Infos</summary>
-        ${g.info.normalText ? `<p><b>Normal:</b> ${esc(g.info.normalText)}</p>` : ''}
-        ${g.info.nacht ? `<p><b>Nacht:</b> ${esc(g.info.nacht)}</p>` : ''}
-        ${g.info.sonntag ? `<p><b>Sonn-/Feiertage:</b> ${esc(g.info.sonntag)}</p>` : ''}
-        ${g.info.oeffnung ? `<p><b>Offen:</b> ${esc(g.info.oeffnung)}</p>` : ''}
-        ${g.info.besonderes ? `<p><b>Besonderes:</b> ${esc(g.info.besonderes)}</p>` : ''}
-        ${g.info.betreiber ? `<p><b>Betreiberin:</b> ${esc(g.info.betreiber)}</p>` : ''}
-        <p>Quelle: <a href="${esc(g.info.quelle || g.link || 'https://www.pls-zh.ch')}" target="_blank" rel="noopener">${g.info.quelle ? esc(new URL(g.info.quelle).hostname.replace(/^www\./, '')) : 'Parkleitsystem Zürich'}</a>${g.info.geprueft ? `, geprüft ${esc(new Date(g.info.geprueft).toLocaleDateString('de-CH'))}` : ''}</p>
-      </details>` : ''}
       <div class="actions">
         <a class="btn" href="${esc(garageNavUrl(g))}" target="_blank" rel="noopener">${icon('navigate', 16)} Navigation</a>
-        <a class="btn" href="${esc(garageReviewsUrl(g))}" target="_blank" rel="noopener">${icon('star', 16)} Bewertungen &amp; Fotos</a>
-        ${g.price == null ? `<a class="btn" href="${esc(garagePriceSearchUrl(g))}" target="_blank" rel="noopener">${icon('search', 16)} Preise suchen</a>` : ''}
-        ${g.link ? `<a class="btn" href="${esc(g.link)}" target="_blank" rel="noopener">PLS</a>` : ''}
+        <button class="btn" data-act="ginfo" data-name="${esc(g.name)}">${icon('info', 16)} Alle Infos</button>
       </div>
     </div>`;
   };
@@ -922,6 +1060,20 @@ function renderResult() {
     if (r.planB) html += garageCard(r.planB, hasA ? 'Plan B' : 'Plan A', !hasA);
     if (r.planC) html += garageCard(r.planC, hasA ? 'Plan C' : 'Plan B', false);
     if (!r.planB) html += `<div class="plan"><p class="meta">Kein freies Parkhaus in Gehdistanz gefunden.</p></div>`;
+  }
+
+  // E-Auto: nächste Ladestationen beim Ziel
+  if (opts.evMode && state.charging?.length) {
+    const near = state.charging
+      .map(st => ({ st, d: haversine(st.lon, st.lat, dest.lon, dest.lat) * 1.25, c: chargingCounts(st) }))
+      .filter(x => x.d <= Math.max(opts.maxWalk * 2, 800))
+      .sort((a, b) => (b.c.free > 0) - (a.c.free > 0) || a.d - b.d)
+      .slice(0, 3);
+    html += `<div class="plan"><header><span class="badge">E</span><h3><span>Laden in der Nähe</span></h3></header>
+      ${near.length ? near.map(({ st, d, c }) => `<p class="meta"><b class="${c.known ? (c.free ? 'free-ok' : 'free-full') : ''}">${c.known ? `${c.free}/${c.total} frei` : `${c.total} Ladepunkte`}</b> · ${esc(chargingName(st))} · bis ${c.kw} kW · ${fmtDist(d)} zu Fuss
+        <a href="https://www.google.com/maps/dir/?api=1&destination=${st.lat},${st.lon}&travelmode=driving" target="_blank" rel="noopener">Navigation</a></p>`).join('')
+        : '<p class="meta">Keine öffentliche Ladestation in Gehdistanz.</p>'}
+      <p class="note">Quelle: Bundesamt für Energie (BFE), Status live.</p></div>`;
   }
 
   html += `<p class="note">Parkplätze: Stand ${parkingStand ? new Date(parkingStand).toLocaleDateString('de-CH') : 'unbekannt'} (Stadt Zürich, DAV). Annahme Parkdruck: ${esc(pressureTxt)}. Die Chance ist geschätzt – live-Daten zur Belegung von Strassenparkplätzen gibt es (noch) nicht. Berechnet in ${Math.round(r.ms)} ms.</p>`;
@@ -997,6 +1149,7 @@ function spotAt(pos) {
 $('results').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'clear') clearDestination();
+  if (act === 'ginfo') openGarageSheet(e.target.closest('[data-name]').dataset.name);
   if (act === 'car-ics') downloadReminder();
   if (act === 'car-done') { clearParked(); renderHome(); setSheet(0); }
   if (act === 'car-show') { const r = getParked(); if (r) map.flyTo({ center: [r.lon, r.lat], zoom: 17, duration: reduceMotion.matches ? 0 : 800 }); }
@@ -1010,6 +1163,7 @@ for (const el of document.querySelectorAll('#settingsSheet input, #settingsSheet
   el.addEventListener('change', () => {
     saveSettings();
     updateSummary();
+    if (el.id === 'evMode') applyEvMode();
     if (!state.dest) return;
     if (el.id === 'startMode' || el.id === 'maxWalk') plan(); else replan();
   });

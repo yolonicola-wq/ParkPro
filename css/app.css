@@ -273,9 +273,29 @@ input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 
 .pp-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip { border-bottom-color: var(--bg); }
 .pp-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: var(--bg); }
 .pp-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: var(--bg); }
+.pp-popup .maplibregl-popup-content { position: relative; }
+.pp-close {
+  position: absolute; top: 0; right: 0; width: var(--tap); height: var(--tap); border: 0; background: transparent;
+  color: var(--muted); display: grid; place-items: center; cursor: pointer; z-index: 1;
+}
+.pp-close .ic { width: 26px; height: 26px; padding: 5px; border-radius: 50%; background: var(--bg-soft); }
+.pp b { padding-right: 30px; }
 .pp b { display: flex; align-items: center; gap: 6px; font-size: 1rem; }
 .pp p { margin: 4px 0 0; font-size: .88rem; color: var(--muted); }
 .pp .pp-go { width: 100%; margin-top: 10px; }
+.pp .pp-info { width: 100%; margin-top: 10px; }
+/* Parkhaus-Details */
+.modal .group.pad { padding: 10px 14px; }
+.row-val { color: var(--muted); text-align: right; }
+.row-val.left { text-align: left; margin-top: 2px; }
+.occ-bar { height: 8px; border-radius: 4px; background: var(--switch-off); overflow: hidden; margin: 6px 0; }
+.occ-bar i { display: block; height: 100%; background: var(--accent-bg); }
+.price-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
+.price-grid div { background: var(--bg-soft); border-radius: 10px; padding: 6px 8px; border: 2px solid transparent; }
+.price-grid div.is-want { border-color: var(--accent); }
+.price-grid span { display: block; font-size: .82rem; color: var(--muted); }
+.price-grid b { font-variant-numeric: tabular-nums; }
+.sheet-actions { margin-top: 16px; }
 .pp-price { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
 .pp-price span { background: var(--bg-soft); border-radius: 8px; padding: 4px 8px; font-size: .88rem; color: var(--muted); }
 .pp-price b { color: var(--fg); font-variant-numeric: tabular-nums; }

@@ -36,6 +36,10 @@ jobs:
       - name: Parkhaus-Tarife (Parkleitsystem)
         run: powershell -ExecutionPolicy Bypass -File tools\build-garage-info.ps1
 
+      - name: Ladestationen (BFE)
+        continue-on-error: true
+        run: powershell -ExecutionPolicy Bypass -File tools\build-charging.ps1
+
       - name: Strassennetz (OpenStreetMap)
         continue-on-error: true
         run: powershell -ExecutionPolicy Bypass -File tools\build-streets.ps1 -Download
@@ -59,7 +63,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/parking.json data/garages.json data/garage-info.json data/streets.json data/garage-heights.json data/tarifzonen.geojson
+          git add data/parking.json data/garages.json data/garage-info.json data/streets.json data/garage-heights.json data/tarifzonen.geojson data/charging.json
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) { Write-Host 'Keine Aenderungen.'; exit 0 }
           git commit -m "Daten aktualisiert (automatisch)"

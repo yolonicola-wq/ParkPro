@@ -51,6 +51,15 @@
     </div>
   </aside>
 
+  <!-- Parkhaus-Details (ⓘ) -->
+  <dialog id="garageSheet" class="modal" aria-labelledby="garageTitle">
+    <div class="modal-head">
+      <h2 id="garageTitle">Parkhaus</h2>
+      <button type="button" class="modal-done" id="garageDone">Fertig</button>
+    </div>
+    <div class="modal-body" id="garageBody"></div>
+  </dialog>
+
   <!-- Einstellungen als eigenes Fenster (iOS-Sheet), Änderungen gelten sofort -->
   <dialog id="settingsSheet" class="modal" aria-labelledby="settingsTitle">
     <div class="modal-head">
@@ -78,6 +87,7 @@
       <div class="group">
         <label class="row-item"><span>Gratis bevorzugen<small>Blaue Zone und weiss gratis zuerst</small></span><input type="checkbox" class="switch" role="switch" id="preferFree"></label>
         <label class="row-item"><span>Parkhaus als Plan B / C</span><input type="checkbox" class="switch" role="switch" id="allowGarage" checked></label>
+        <label class="row-item"><span>Elektroauto<small>Ladestationen live zeigen, Parkhäuser mit Ladeplätzen bevorzugen</small></span><input type="checkbox" class="switch" role="switch" id="evMode"></label>
       </div>
 
       <h3 class="sec">Erweitert</h3>
