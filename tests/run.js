@@ -222,6 +222,9 @@ section('Grossanlässe');
   eq('2 h vorher schon', activeEvents(8.552, 47.412, at(7, 18, 30), data).length, 1);
   eq('am Nachmittag nicht', activeEvents(8.552, 47.412, at(7, 15), data).length, 0);
   eq('weit weg nicht', activeEvents(8.54, 47.37, at(7, 21), data).length, 0);
+  // Automatisch geholte Termine (tools/build-events.ps1): gültig und einem bekannten Ort zugeordnet
+  const real = await (await fetch('data/events.json', { cache: 'no-store' })).json();
+  check('events.json: alle Termine mit Ort und gültiger Startzeit', (real.events || []).every(e => real.venues[e.venue] && !isNaN(new Date(e.start)) && e.name));
 }
 
 section('Gemeldete Fahrverbote');

@@ -350,8 +350,8 @@ export function startNavigation(ctx) {
     const key = `${next.at}`;
     const done = s.announced.get(key) || 0;
     if (!next.silent) {
-      if (done < 1 && d <= ANNOUNCE_FAR && d > ANNOUNCE_NOW + 20) { speak(`In ${roundSpeak(d)} Metern ${lowerFirst(next.text)}`); s.announced.set(key, 1); }
-      else if (done < 2 && d <= ANNOUNCE_NOW) { speak(next.end ? next.text : `Jetzt ${lowerFirst(next.text)}`); s.announced.set(key, 2); }
+      if (done < 1 && d <= ANNOUNCE_FAR && d > ANNOUNCE_NOW + 20) { speak(`In ${roundSpeak(d)} Metern ${lowerFirst(next.text)}`); buzz([60]); s.announced.set(key, 1); }
+      else if (done < 2 && d <= ANNOUNCE_NOW) { speak(next.end ? next.text : `Jetzt ${lowerFirst(next.text)}`); buzz([90, 70, 90]); s.announced.set(key, 2); }
     }
   }
 
@@ -562,6 +562,12 @@ export function startNavigation(ctx) {
   document.addEventListener('visibilitychange', onVisible);
 
   // ---------- Sprache
+  // Kurz vibrieren vor Abbiegungen: beim Suchen schaut man auf die Strasse, nicht aufs Handy (nicht bei Testfahrten)
+  function buzz(pattern) {
+    if (ctx.simulate || localStorage.getItem('parkpro.buzz') === '0') return;
+    try { navigator.vibrate?.(pattern); } catch { /* nicht unterstützt */ }
+  }
+
   function speak(text) {
     if (s.muted || !('speechSynthesis' in window)) return;
     const u = new SpeechSynthesisUtterance(text);

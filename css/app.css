@@ -803,3 +803,75 @@ div.appt .appt-note { flex: 1; margin: 0; }
 .callout.event .ic, .callout.event svg { color: #d97706; }
 .walk-sum { display: flex; gap: 8px; align-items: baseline; margin: 4px 0 8px; }
 .walk-sum b { font-size: 1.25rem; }
+
+/* ---------- Kennzahlen: nichts abschneiden, Chance in Worten ---------- */
+.stats { gap: 6px; }
+button.stat { padding: 8px 8px 7px; min-width: 0; }
+.plan.primary .stat b, .stat b { font-size: clamp(1rem, 4.6vw, 1.3rem); white-space: nowrap; padding-right: 12px; }
+.stat span { display: block; font-size: .8rem; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
+.stat-ic { top: 5px; right: 5px; width: 11px; height: 11px; }
+.stat .cw { font-weight: 700; display: flex; align-items: center; gap: 4px; }
+.stat .cw::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.stat .cw.good { color: var(--ok); }
+.stat .cw.mid { color: var(--warn); }
+.stat .cw.bad { color: var(--bad); }
+
+/* ---------- Plan B/C als kompakte Zeile ---------- */
+.plan.compact { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; }
+.plan.compact .badge { flex: none; }
+.g-row { flex: 1; min-width: 0; display: block; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 4px 0; cursor: pointer; min-height: var(--tap); }
+.g-name { display: flex; align-items: center; gap: 6px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-line { display: block; font-size: .84rem; color: var(--muted); margin-top: 2px; }
+.g-line b { color: var(--fg, inherit); }
+.g-line .free-ok, .g-line .free-low, .g-line .free-full { font-weight: 700; }
+.btn.icon-only { flex: none; width: var(--tap); height: var(--tap); min-height: var(--tap); padding: 0; display: inline-grid; place-items: center; color: var(--accent); }
+
+/* ---------- Navigation: "Parkiert" rechts unter dem Daumen, gross ---------- */
+.nav-actions #navStop { order: 1; }
+.nav-actions #navPlanB { order: 2; white-space: nowrap; padding: 0 12px; }
+.nav-actions #navParked { order: 3; min-height: 64px; font-size: 1.15rem; }
+
+/* ---------- Kontraststarke Navigation (Einstellung oder Systemwunsch "mehr Kontrast") ---------- */
+html.hc .nav-top { background: #000; color: #fff; border: 2px solid #fde047; }
+html.hc .nav-dist { font-size: 2.5rem; color: #fde047; }
+html.hc .nav-text { font-size: 1.14rem; font-weight: 700; line-height: 1.2; }
+html.hc .nav-top { gap: 10px; padding-right: 10px; }
+html.hc .nav-arrow { width: 68px; height: 68px; color: #fde047; }
+html.hc .nav-arrow .ic { width: 60px; height: 60px; }
+html.hc .nav-bottom { background: #000; color: #fff; border: 2px solid #fde047; }
+html.hc .nav-info { color: #fff; font-size: 1rem; font-weight: 600; }
+html.hc .nav-actions #navParked { background: #fde047; color: #000; }
+@media (prefers-contrast: more) {
+  .nav-top { background: #000; border: 2px solid #fff; }
+  .nav-dist { font-size: 2.2rem; }
+  .nav-text { font-weight: 700; }
+}
+
+/* ---------- Gemerkte Ziele ---------- */
+.fav-btn { color: var(--muted); }
+.fav-btn.on { color: #f59e0b; }
+.fav-btn.on .ic { fill: currentColor; }
+.sug-ic.fav { color: #f59e0b; }
+.sug-ic.fav .ic { fill: currentColor; }
+.dest-title .fav-btn { margin-left: auto; }
+.dest-title .fav-btn + .icon-btn { margin-left: 0; }
+
+/* ---------- Einführung ---------- */
+.intro {
+  border: 0; padding: 0; border-radius: 22px; width: min(92vw, 400px); max-height: min(86vh, 560px);
+  background: var(--bg); color: var(--fg); box-shadow: var(--shadow); overflow: hidden;
+}
+.intro[open] { display: flex; flex-direction: column; animation: splash-up .3s var(--ease) both; }
+.intro::backdrop { background: rgba(0, 0, 0, .55); }
+.intro-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; flex: 1; }
+.intro-track::-webkit-scrollbar { display: none; }
+.intro-card { flex: 0 0 100%; scroll-snap-align: start; padding: 28px 24px 8px; text-align: center; }
+.intro-art { display: grid; place-items: center; height: 130px; margin-bottom: 12px; border-radius: 16px; background: var(--bg-soft); color: var(--muted); }
+.intro-art svg { width: 180px; height: 120px; }
+.intro-card h2 { margin: 0 0 8px; font-size: 1.35rem; }
+.intro-card p { margin: 0; color: var(--muted); line-height: 1.45; }
+.intro-foot { display: flex; align-items: center; gap: 8px; padding: 14px 16px 16px; }
+.intro-dots { display: flex; gap: 6px; flex: 1; }
+.intro-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--line, #cbd5e1); transition: width .2s; }
+.intro-dots i.on { width: 20px; border-radius: 4px; background: var(--accent); }
+.intro-foot .btn { min-height: var(--tap); }

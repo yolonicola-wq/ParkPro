@@ -59,10 +59,15 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       cats: readOpts().cats, duration: $('duration').value, maxWalk: $('maxWalk').value,
-      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, testMode: $('testMode').checked, evMode: $('evMode').checked, sureMode: $('sureMode').checked, pressure: $('pressure').value,
+      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, testMode: $('testMode').checked, buzz: $('buzzMode').checked, hiContrast: $('hiContrast').checked, evMode: $('evMode').checked, sureMode: $('sureMode').checked, pressure: $('pressure').value,
       carHeight: $('carHeight').value, startMode2: $('startMode').value,
     }));
   } catch { /* Speicher nicht verfügbar */ }
+}
+// Fahr-Einstellungen: Vibration (liest nav.js) und kontraststarke Navigation (Klasse am <html>)
+function applyDriveSettings() {
+  try { localStorage.setItem('parkpro.buzz', $('buzzMode').checked ? '1' : '0'); } catch { /* egal */ }
+  document.documentElement.classList.toggle('hc', $('hiContrast').checked);
 }
 function restoreSettings() {
   let s;
@@ -76,6 +81,9 @@ function restoreSettings() {
   if (s.sureMode != null) $('sureMode').checked = s.sureMode;
   if (s.testMode != null) $('testMode').checked = s.testMode;
   if (s.evMode != null) $('evMode').checked = s.evMode;
+  if (s.buzz != null) $('buzzMode').checked = s.buzz;
+  if (s.hiContrast != null) $('hiContrast').checked = s.hiContrast;
+  applyDriveSettings();
 }
 
 // ---------------------------------------------------------------- Status
@@ -395,7 +403,12 @@ function chargingPopupHtml(st) {
 function applySpotStyle() {
   if (!map.getLayer('spots')) return;
   const browsing = !state.result;
-  map.setPaintProperty('spots', 'circle-opacity', browsing ? 0.85 : 0.35);
+  // Mit Ergebnis: alles ausser Runde und Plan B/C abblenden, damit die Runde heraussticht
+  map.setPaintProperty('spots', 'circle-opacity', browsing ? 0.85 : 0.2);
+  if (map.getLayer('garages')) {
+    map.setPaintProperty('garages', 'icon-opacity', browsing ? 1 : 0.45);
+    map.setPaintProperty('garages', 'text-opacity', browsing ? 1 : 0.45);
+  }
   map.setPaintProperty('spots', 'circle-radius', browsing
     ? ['interpolate', ['linear'], ['zoom'], 13, 1.5, 15, 3, 18, 7]
     : ['interpolate', ['linear'], ['zoom'], 14, 1.5, 18, 5]);
@@ -692,13 +705,41 @@ async function suggest(q, signal) {
 
 const search = { hits: [], active: -1, ctrl: null, timer: null };
 
+// ---------------------------------------------------------------- Gemerkte und zuletzt gesuchte Ziele
+// Erscheinen beim Antippen des leeren Suchfelds – ohne Tippen zum Ziel. Bleiben auf dem Gerät.
+const RECENT_KEY = 'parkpro.recent.v1', FAV_KEY = 'parkpro.favs.v1';
+const readList = (k) => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch { return []; } };
+const writeList = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* voll */ } };
+const sameDest = (a, b) => Math.abs(a.lon - b.lon) < 2e-4 && Math.abs(a.lat - b.lat) < 2e-4;
+function rememberRecent(dest) {
+  const list = readList(RECENT_KEY).filter(d => !sameDest(d, dest));
+  list.unshift({ label: dest.label || 'Ziel', lon: dest.lon, lat: dest.lat });
+  writeList(RECENT_KEY, list.slice(0, 8));
+}
+function isFav(dest) { return readList(FAV_KEY).some(d => sameDest(d, dest)); }
+function toggleFav(dest) {
+  const list = readList(FAV_KEY);
+  const on = list.some(d => sameDest(d, dest));
+  writeList(FAV_KEY, on ? list.filter(d => !sameDest(d, dest)) : [{ label: dest.label || 'Ziel', lon: dest.lon, lat: dest.lat }, ...list].slice(0, 10));
+  return !on;
+}
+function quickHits() {
+  const favs = readList(FAV_KEY).map(d => ({ title: d.label, note: 'Gemerkt', lon: d.lon, lat: d.lat, kind: 'fav' }));
+  const recent = readList(RECENT_KEY).filter(d => !favs.some(f => sameDest(f, d)))
+    .map(d => ({ title: d.label, note: 'Zuletzt gesucht', lon: d.lon, lat: d.lat, kind: 'recent' }));
+  return [...favs, ...recent].slice(0, 7);
+}
+function showQuickHits() {
+  search.hits = quickHits(); search.active = -1; renderSuggestions();
+}
+
 function renderSuggestions() {
   const list = $('suggestions');
   if (!search.hits.length) { list.hidden = true; $('destInput').setAttribute('aria-expanded', 'false'); return; }
   list.innerHTML = search.hits.map((h, i) => `
     <li role="option" id="sug-${i}" data-i="${i}" aria-selected="${i === search.active}"${i === search.active ? ' class="active"' : ''}>
-      <span class="sug-ic">${icon(h.kind === 'place' ? 'star' : 'pin', 18)}</span>
-      <span class="sug-txt">${esc(h.title)}<small>${esc(h.sub)}</small></span>
+      <span class="sug-ic${h.kind === 'fav' ? ' fav' : ''}">${icon({ place: 'star', fav: 'star', recent: 'clock' }[h.kind] || 'pin', 18)}</span>
+      <span class="sug-txt">${esc(h.title)}<small>${esc(h.sub || h.note || '')}</small></span>
     </li>`).join('');
   list.hidden = false;
   $('destInput').setAttribute('aria-expanded', 'true');
@@ -709,7 +750,7 @@ $('destInput').addEventListener('input', () => {
   const q = $('destInput').value.trim();
   clearTimeout(search.timer);
   search.ctrl?.abort();
-  if (q.length < 2) { search.hits = []; renderSuggestions(); return; }
+  if (q.length < 2) { if (!q && document.activeElement === $('destInput')) showQuickHits(); else { search.hits = []; renderSuggestions(); } return; }
   search.timer = setTimeout(async () => {
     search.ctrl = new AbortController();
     try {
@@ -736,7 +777,11 @@ $('suggestions').addEventListener('click', (e) => {
   if (li) pickHit(search.hits[+li.dataset.i]);
 });
 $('destInput').addEventListener('blur', () => setTimeout(() => { search.hits = []; renderSuggestions(); }, 150));
-$('destInput').addEventListener('focus', () => { if ($('destInput').value.trim().length >= 2) $('destInput').dispatchEvent(new Event('input')); });
+$('destInput').addEventListener('focus', () => {
+  const q = $('destInput').value.trim();
+  if (q.length >= 2) $('destInput').dispatchEvent(new Event('input'));
+  else if (!q) showQuickHits(); // gemerkte und letzte Ziele
+});
 
 // Absenden (Enter / "Los"): markierter bzw. erster Vorschlag, sonst Rückfall auf Nominatim
 $('searchForm').addEventListener('submit', async (ev) => {
@@ -830,9 +875,20 @@ function renderHome() {
   const card = carCardHtml();
   $('results').innerHTML = card;
   showPanel(!!card); // ohne Ziel und ohne parkiertes Auto: nur die Karte
+  fitSheetToContent();
 }
 
 /** Panel nur zeigen, wenn es etwas zu zeigen gibt (Route, Mein Auto). */
+/** Panel nur so hoch wie der Inhalt (ohne Ziel). Mit Ziel gilt wieder die normale Höhe. */
+function fitSheetToContent() {
+  requestAnimationFrame(() => {
+    const body = document.querySelector('#panel .sheet-body');
+    const pad = body ? parseFloat(getComputedStyle(body).paddingTop) + parseFloat(getComputedStyle(body).paddingBottom) : 24;
+    if (state.dest || !$('results').innerHTML.trim()) { if (sheet.fit) { sheet.fit = 0; setSheet(sheet.idx); } return; }
+    sheet.fit = Math.ceil($('panelHandle').offsetHeight + $('results').scrollHeight + pad + 8);
+    setSheet(sheet.idx);
+  });
+}
 function showPanel(on) {
   $('panel').classList.toggle('is-empty', !on);
   document.body.classList.toggle('panel-open', on);
@@ -855,6 +911,8 @@ setInterval(() => { if (!state.dest && !nav && !document.hidden && getParked()) 
 
 async function setDestination(dest) {
   state.dest = dest;
+  if (sheet.fit) { sheet.fit = 0; setSheet(sheet.idx); } // wieder normale Höhe (war auf "Mein Auto" verkleinert)
+  rememberRecent(dest);
   destMarker.setLngLat([dest.lon, dest.lat]).addTo(map);
   // Platzhalter, bis die Suchrunde berechnet ist
   $('results').innerHTML = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span></h2>
@@ -1288,11 +1346,20 @@ function noLoopText(opts, dest) {
   return `Keine passenden Strassenparkplätze innerhalb von ${opts.maxWalk} m Fussweg.`;
 }
 
+/** Chance in Worten – im Auto sagt "86 %" wenig. */
+function chanceWord(p) {
+  if (p >= 0.9) return { text: 'fast sicher', cls: 'good' };
+  if (p >= 0.75) return { text: 'gute Chance', cls: 'good' };
+  if (p >= 0.55) return { text: 'eher knapp', cls: 'mid' };
+  if (p >= 0.35) return { text: 'knapp', cls: 'bad' };
+  return { text: 'Plan B einplanen', cls: 'bad' };
+}
+
 // ---------------------------------------------------------------- Kennzahlen antippen -> direkt anpassen
 // Chance: "Sicher einen Platz" + Fussweg · Zeit: Parkhaus als Ausweg + Fussweg · Fussweg: Schieber.
-function statBtn(key, inner) {
+function statBtn(key, inner, label) {
   const on = state.tune === key;
-  return `<button type="button" class="stat${on ? ' on' : ''}" data-tune="${key}" aria-expanded="${on}">${inner}${icon('sliders', 13, 'stat-ic')}</button>`;
+  return `<button type="button" class="stat${on ? ' on' : ''}" data-tune="${key}" aria-expanded="${on}"${label ? ` aria-label="${label} – antippen zum Anpassen"` : ''}>${inner}${icon('sliders', 13, 'stat-ic')}</button>`;
 }
 function tunePanel(opts) {
   if (!state.tune) return '';
@@ -1364,7 +1431,9 @@ function renderResult() {
   const learnTxt = li ? `Aus ${li.n} eigenen Fahrt${li.n === 1 ? '' : 'en'} in ${esc(quartiere[nearQ].n)}${li.sameBand ? ` (${BAND_TEXT[band(opts.when)]})` : ''} gelernt: ${Math.abs(li.m - 1) < 0.05 ? 'wie geschätzt' : li.m > 1 ? `leichter als geschätzt (+${Math.round((li.m - 1) * 100)} %)` : `schwieriger als geschätzt (−${Math.round((1 - li.m) * 100)} %)`}` : '';
   const eventTxt = opts.events.length ? `${opts.events.map(e => esc(e.name)).join(', ')} – rundherum ist es voller als sonst` : '';
   applySpotStyle();
+  const fav = isFav(dest);
   let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span>
+    <button class="icon-btn fav-btn${fav ? ' on' : ''}" data-act="fav" aria-pressed="${fav}" aria-label="${fav ? 'Nicht mehr merken' : 'Ziel merken'}">${icon('star', 18)}</button>
     <button class="icon-btn" data-act="clear" aria-label="Ziel entfernen, zurück zur Karte">${icon('x', 18)}</button></h2>`;
   html += apptBlock(r); // nur wenn "Ankunft am Ziel bis" gesetzt ist
   if (eventTxt) html += `<div class="callout event">${icon('flag', 16)}<span><b>Grossanlass:</b> ${eventTxt}</span></div>`;
@@ -1377,6 +1446,7 @@ function renderResult() {
       <p class="meta">${r.candidates ? 'Ein Parkhaus ist hier klar schneller als die Suche auf der Strasse.' : noLoopText(opts, dest)}</p></div>`;
   } else {
     const chance = Math.round(loop.pFound * 100);
+    const cw = chanceWord(loop.pFound);
     // Erwartete freie Plätze unterwegs (Summe der Einzelwahrscheinlichkeiten) – greifbarer als nur Prozent
     const ef = loop.expFree ?? 0;
     const freeTxt = ef < 0.75 ? '< 1' : `≈ ${Math.round(ef)}`;
@@ -1393,9 +1463,9 @@ function renderResult() {
     html += `<div class="plan primary">
       <header><span class="badge">Plan A</span><h3>Suchrunde${opts.sure ? ` <span class="sure-tag">${icon('shield', 13)}sicher</span>` : ''}</h3><span class="plan-sub">${fmtDist(loop.dist)} · ${fmtMin(loop.driveTime)}</span></header>
       <div class="stats" role="group" aria-label="Kennzahlen – antippen zum Anpassen">
-        ${statBtn('chance', `<b>${freeTxt} frei</b><span>${chance} % Chance</span>`)}
-        ${statBtn('time', opts.sure ? `<b>≤ ${fmtMin(loop.driveTime)}</b><span>Runde</span>` : `<b>${fmtMin(loop.expectedTotal)}</b><span>bis am Ziel</span>`)}
-        ${statBtn('walk', `<b>≤ ${walkMin(loop.maxWalk)} min</b><span>${icon('person', 12)} ${fmtDist(loop.maxWalk)}</span>`)}
+        ${statBtn('chance', `<b>${freeTxt} frei</b><span class="cw ${cw.cls}">${cw.text}</span>`, `${freeTxt} freie Plätze erwartet, ${cw.text}, ${chance} Prozent Chance`)}
+        ${statBtn('time', opts.sure ? `<b>≤ ${fmtMin(loop.driveTime)}</b><span>Runde</span>` : `<b>${fmtMin(loop.expectedTotal)}</b><span>bis Ziel</span>`)}
+        ${statBtn('walk', `<b>${walkMin(loop.maxWalk)} min</b><span>max. ${fmtDist(loop.maxWalk)}</span>`, `Fussweg höchstens ${walkMin(loop.maxWalk)} Minuten, ${fmtDist(loop.maxWalk)}`)}
       </div>
       ${tunePanel(opts)}
       <div class="mixes" aria-label="Parkplätze auf der Runde">${mix}</div>
@@ -1408,6 +1478,7 @@ function renderResult() {
       </div>
       <details class="more"><summary>Details${icon('chevron', 14)}</summary>
         <ul>
+          <li>Chance ${chance} % (${cw.text}), erwartet ≈ ${ef.toFixed(1)} freie Plätze unterwegs</li>
           <li>Runde ${fmtDist(loop.dist)}, ≈ ${fmtMin(loop.driveTime)} Fahrt, ${loop.spotsPassed} passende Plätze${loop.reused ? `, ${loop.reused}× doppelt (unvermeidbar)` : ', keine doppelten Wege'}</li>
           <li>Parkdruck: ${esc(pressureTxt)}</li>
           ${learnTxt ? `<li>${learnTxt}</li>` : ''}
@@ -1434,13 +1505,26 @@ function renderResult() {
     const s = garageState(g);
     const cls = { ok: 'free-ok', low: 'free-low', full: 'free-full' }[s.state] || '';
     const limited = g.info?.oeffnung && !/durchgehend|24 ?h|24 Stunden/i.test(g.info.oeffnung);
+    const priceTxt = g.price != null ? (g.price === 0 ? 'gratis' : `CHF ${fmtChf(g.price)}`) : 'Preis ?';
+    // Ausweg-Parkhaus (Plan B/C): eine kompakte Zeile, damit es ohne Scrollen sichtbar ist. Details unter ⓘ.
+    if (!primary) {
+      const warn = g.info?.kunden ? 'nur Kunden' : limited ? 'Öffnungszeiten beachten' : '';
+      return `<div class="plan compact">
+        <span class="badge">${badge}</span>
+        <button class="g-row" data-act="ginfo" data-name="${esc(g.name)}" aria-label="Alle Infos zu ${esc(g.name)}">
+          <span class="g-name"><span class="pbadge" aria-hidden="true">P</span>${esc(g.name)}</span>
+          <span class="g-line"><span class="${cls}">${esc(s.text)}</span> · ${walkMin(g.walk)} min zu Fuss · <b>${priceTxt}</b>${streetTxt ? ` <small class="cmp">(Strasse ${streetTxt})</small>` : ''}${warn ? ` · <span class="free-low">${warn}</span>` : ''}</span>
+        </button>
+        <button class="btn icon-only" data-act="gnav" data-name="${esc(g.name)}" aria-label="Zum Parkhaus ${esc(g.name)} fahren">${icon('navigate', 18)}</button>
+      </div>`;
+    }
     return `<div class="plan${primary ? ' primary' : ''}">
       <header><span class="badge">${badge}</span><h3><span class="pbadge" aria-hidden="true">P</span><span>${esc(g.name)}</span></h3>
         <button class="icon-btn" data-act="ginfo" data-name="${esc(g.name)}" aria-label="Alle Infos zu ${esc(g.name)}">${icon('info', 20)}</button></header>
       <div class="g-facts">
         <span class="${cls}">${esc(s.text)}</span>
         <span>${icon('walk', 15)}${walkMin(g.walk)} min · ${fmtDist(g.walk)}</span>
-        <span>${g.price != null ? `<b class="price">${g.price === 0 ? 'gratis' : `CHF ${fmtChf(g.price)}`}</b>` : 'Preis ?'}${streetTxt ? `<small class="cmp"> · Strasse ${streetTxt}</small>` : ''}</span>
+        <span>${g.price != null ? `<b class="price">${priceTxt}</b>` : priceTxt}${streetTxt ? `<small class="cmp"> · Strasse ${streetTxt}</small>` : ''}</span>
         ${g.elektro && opts.evMode ? `<span>${icon('bolt', 15)}${g.elektro}</span>` : ''}
       </div>
       ${g.info?.kunden ? `<p class="meta free-low">Nur für Kunden</p>` : ''}
@@ -1480,10 +1564,14 @@ function fitToResult() {
   const b = new maplibregl.LngLatBounds();
   b.extend([state.dest.lon, state.dest.lat]);
   if (r.loop?.route.length) for (const c of routeCoords(r.loop.route)) b.extend(c);
-  if (r.planB && haversine(r.planB.lon, r.planB.lat, state.dest.lon, state.dest.lat) < 1500) b.extend([r.planB.lon, r.planB.lat]);
+  // Parkhaus nur einbeziehen, wenn es keine Runde gibt – sonst wird die Runde (das Wichtigste) zu klein
+  if (r.planB && !r.loop?.route.length && haversine(r.planB.lon, r.planB.lat, state.dest.lon, state.dest.lat) < 1500) b.extend([r.planB.lon, r.planB.lat]);
   const wide = window.innerWidth >= 820;
+  // Freier Kartenbereich: unter Suchleiste + Zonen-Chips, über dem Panel (Zielhöhe, das Panel kann noch animieren)
+  const chips = document.querySelector('.quick')?.getBoundingClientRect().bottom || 120;
   map.fitBounds(b, {
-    padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 140, bottom: Math.min(detents()[sheet.idx], window.innerHeight * 0.6) + 16, left: 24, right: 24 },
+    padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 }
+      : { top: chips + 12, bottom: Math.min(detents()[sheet.idx], window.innerHeight * 0.6) + 12, left: 20, right: 56 }, // rechts: Kartenknöpfe
     maxZoom: 17, duration: reduceMotion.matches ? 0 : 800, pitch: 0, bearing: 0, // nach der Navigation wieder flach und genordet
   });
 }
@@ -1593,6 +1681,7 @@ $('apptTime').addEventListener('change', () => {
 $('results').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'clear') clearDestination();
+  if (act === 'fav' && state.dest) { const on = toggleFav(state.dest); status(on ? 'Ziel gemerkt – erscheint beim Antippen der Suche' : 'Nicht mehr gemerkt', { ms: 2500 }); renderResult(); }
   if (act === 'appt-clear') { e.preventDefault(); state.appt = null; $('apptTime').value = ''; renderResult(); }
   if (act === 'ginfo') openGarageSheet(e.target.closest('[data-name]').dataset.name);
   if (act === 'gnav') driveToGarage(e.target.closest('[data-name]').dataset.name);
@@ -1630,6 +1719,7 @@ for (const el of document.querySelectorAll('#settingsSheet input, #settingsSheet
     saveSettings();
     updateSummary();
     if (el.id === 'evMode') applyEvMode();
+    if (el.id === 'buzzMode' || el.id === 'hiContrast') { applyDriveSettings(); return; }
     if (!state.dest) return;
     if (el.id === 'startMode' || el.id === 'maxWalk' || el.id === 'sureMode') plan(); else replan();
   });
@@ -1693,13 +1783,15 @@ $('resetBlocks').addEventListener('click', () => {
 $('settingsDone').addEventListener('click', () => closeSheet(dlg));
 // ---------------------------------------------------------------- Bottom Sheet (Handy)
 // Drei Rasthöhen wie ein iOS-Sheet: klein / mittel / gross. Ziehen am Griff oder Tippen zum Wechseln.
-const sheet = { idx: 1, startY: 0, startH: 0, moved: false };
+const sheet = { idx: 1, startY: 0, startH: 0, moved: false, fit: 0 };
 const safeProbe = Object.assign(document.createElement('div'), { style: 'position:fixed;top:0;height:0;padding-top:env(safe-area-inset-top);visibility:hidden;pointer-events:none' });
 document.body.append(safeProbe);
 const detents = () => {
   const vh = window.innerHeight;
   const top = (parseFloat(getComputedStyle(safeProbe).paddingTop) || 0) + 76; // Platz für die Suchleiste
-  return [Math.min(170, vh * 0.3), Math.round(vh * 0.5), vh - top];
+  // Mittlere Höhe: halber Bildschirm – oder weniger, wenn der Inhalt kleiner ist (z. B. nur "Mein Auto")
+  const mid = sheet.fit ? Math.min(sheet.fit, Math.round(vh * 0.5)) : Math.round(vh * 0.5);
+  return [Math.min(170, vh * 0.3, mid), mid, vh - top];
 };
 function setSheet(idx) {
   sheet.idx = Math.max(0, Math.min(2, idx));
@@ -1758,4 +1850,33 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   };
   Promise.all([dataReady, mapReady]).then(hide, hide);
   setTimeout(hide, 8000);
+})();
+
+// ---------------------------------------------------------------- Einführung (erster Start)
+// Drei Karten zum Wischen: Suchrunde, Plan B, Fahrverbot melden. Danach nie wieder (ausser über Einstellungen).
+const INTRO_KEY = 'parkpro.intro.v1';
+(() => {
+  const dlg = $('intro'), track = $('introTrack'), next = $('introNext');
+  const cards = [...track.children];
+  const idx = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+  const sync = () => {
+    const i = idx();
+    dlg.querySelectorAll('.intro-dots i').forEach((d, k) => d.classList.toggle('on', k === i));
+    next.textContent = i === cards.length - 1 ? 'Los geht’s' : 'Weiter';
+  };
+  const close = () => { try { localStorage.setItem(INTRO_KEY, '1'); } catch { /* egal */ } dlg.close(); };
+  track.addEventListener('scroll', sync, { passive: true });
+  next.addEventListener('click', () => {
+    const i = idx();
+    if (i >= cards.length - 1) close();
+    else track.scrollTo({ left: (i + 1) * track.clientWidth, behavior: reduceMotion.matches ? 'auto' : 'smooth' });
+  });
+  $('introSkip').addEventListener('click', close);
+  dlg.addEventListener('cancel', () => { try { localStorage.setItem(INTRO_KEY, '1'); } catch { /* egal */ } });
+  const open = () => { track.scrollLeft = 0; dlg.showModal(); sync(); };
+  $('showIntro').addEventListener('click', () => { $('settingsSheet').close(); open(); });
+  let seen = true;
+  try { seen = !!localStorage.getItem(INTRO_KEY); } catch { /* egal */ }
+  // Nicht bei geteilten Links/Testseiten mit Ziel in der URL und nicht, wenn schon ein Auto parkiert ist
+  if (!seen && !getParked() && !location.search.includes('dest')) mapReady.then(() => setTimeout(open, 600));
 })();
