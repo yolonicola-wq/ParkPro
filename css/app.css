@@ -933,7 +933,7 @@ body.navigating .offline-pill { top: auto; bottom: calc(max(10px, env(safe-area-
 @media (max-width: 420px) { .quick { gap: 5px; } .quick .chip { padding: 0 11px; gap: 6px; flex-shrink: 0; } .quick .dur-chip { gap: 4px; } }
 /* Knopf, der das weggewischte Startpanel zurückholt */
 .home-peek {
-  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 34px); z-index: 5;
+  position: fixed; left: max(12px, env(safe-area-inset-left)); bottom: max(10px, env(safe-area-inset-bottom)); z-index: 5;
   display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); padding: 0 16px; border-radius: 999px;
   border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: inherit; font-size: .92rem; font-weight: 600;
   box-shadow: 0 4px 16px rgba(0, 0, 0, .3); cursor: pointer;
@@ -947,3 +947,14 @@ body.navigating .offline-pill { top: auto; bottom: calc(max(10px, env(safe-area-
   .maplibregl-ctrl-top-right { top: calc(max(12px, env(safe-area-inset-top)) + 106px); }
   body.has-coach .maplibregl-ctrl-top-right { top: calc(max(12px, env(safe-area-inset-top)) + 146px); }
 }
+
+/* Navigation unten: nur "Beenden" sichtbar → eine schlanke Zeile statt eines leeren grauen Blocks */
+.nav-bottom { transition: padding .2s var(--ease); }
+.nav-bottom.solo { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 18px; }
+.nav-bottom.solo .nav-info { flex: 1; min-width: 0; margin: 0; text-align: left; font-size: 1rem; font-weight: 600; color: var(--fg); }
+.nav-bottom.solo .nav-actions { flex: none; }
+.nav-bottom.solo #navStop { width: 52px; min-height: 52px; }
+/* "Parkiert" taucht auf: kurz hereinwachsen, damit man es bemerkt */
+#navParked:not([style*="none"]) { animation: parked-in .35s var(--ease) both; }
+@keyframes parked-in { from { transform: scale(.85); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #navParked { animation: none !important; } }

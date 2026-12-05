@@ -189,8 +189,16 @@ export function startNavigation(ctx) {
   $('navParked').innerHTML = `${svg('check', 22)} Parkiert`;
   $('navPlanB').innerHTML = `<span class="pbadge" aria-hidden="true">P</span> Plan B`;
   $('navPlanB').style.display = ctx.garageOnly ? 'none' : ''; // schon unterwegs zum Parkhaus
-  requestAnimationFrame(() => document.documentElement.style.setProperty('--nav-bottom-h', `${document.querySelector('.nav-bottom')?.offsetHeight || 124}px`));
+  layoutBottom();
   $('navStop').innerHTML = svg('x', 24);
+  // Nur "Beenden" sichtbar (Anfahrt, noch nicht am Ziel): eine schlanke Zeile "Ziel · Distanz  ✕" statt eines leeren Blocks.
+  // Kommen "Parkiert" oder "Plan B" dazu, wächst die Leiste auf zwei Zeilen.
+  function layoutBottom() {
+    const shown = (id) => $(id).style.display !== 'none';
+    const bar = document.querySelector('.nav-bottom');
+    bar.classList.toggle('solo', !shown('navParked') && !shown('navPlanB'));
+    requestAnimationFrame(() => document.documentElement.style.setProperty('--nav-bottom-h', `${bar.offsetHeight || 124}px`));
+  }
   // Testfahrt: Tempo auf dem Handy umschaltbar (1× / 4× / 8×)
   s.simSpeed = ctx.simSpeed || 1;
   $('navSim').hidden = !ctx.simulate;
@@ -344,7 +352,7 @@ export function startNavigation(ctx) {
     if (near !== s.showParked) {
       s.showParked = near;
       $('navParked').style.display = near ? '' : 'none';
-      requestAnimationFrame(() => document.documentElement.style.setProperty('--nav-bottom-h', `${document.querySelector('.nav-bottom')?.offsetHeight || 124}px`));
+      layoutBottom();
     }
     // Ansagen
     const key = `${next.at}`;
