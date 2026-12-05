@@ -958,3 +958,16 @@ body.navigating .offline-pill { top: auto; bottom: calc(max(10px, env(safe-area-
 #navParked:not([style*="none"]) { animation: parked-in .35s var(--ease) both; }
 @keyframes parked-in { from { transform: scale(.85); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { #navParked { animation: none !important; } }
+
+/* Plan B/C: Zeile 1 Name + Preis rechts, Zeile 2 "Plan B · 133 frei · 9 min zu Fuss" – keine Umbrüche mitten im Preis */
+.plan.compact .g-top { display: flex; align-items: center; gap: 10px; }
+.plan.compact .g-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.g-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan.compact .g-name .pbadge { flex: none; }
+.g-price { flex: none; font-size: 1rem; }
+.g-price.unknown { font-weight: 500; color: var(--muted); font-size: .88rem; }
+.g-tag { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: var(--bg-soft); color: var(--fg); font-size: .74rem; font-weight: 700; vertical-align: 1px; }
+/* Handy: Zoomen mit zwei Fingern, die +/−-Knöpfe kosten nur Platz (Zahnrad verschwand sonst hinter "Quellen") */
+@media (max-width: 819px) and (pointer: coarse) {
+  .maplibregl-ctrl-zoom-in, .maplibregl-ctrl-zoom-out { display: none !important; }
+}

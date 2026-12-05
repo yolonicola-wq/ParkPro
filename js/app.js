@@ -1689,7 +1689,7 @@ function renderResult() {
   const streetTxt = streetCosts.length ? (() => {
     const lo = Math.min(...streetCosts), hi = Math.max(...streetCosts);
     const f = (x) => (x === 0 ? 'gratis' : `CHF ${fmtChf(x)}`);
-    return lo === hi ? f(lo) : `${f(lo)}–${hi === 0 ? 'gratis' : fmtChf(hi)}`;
+    return lo === hi ? f(lo) : `${f(lo)} bis ${f(hi)}`;
   })() : '';
   const garageCard = (g, badge, primary) => {
     const s = garageState(g);
@@ -1700,10 +1700,9 @@ function renderResult() {
     if (!primary) {
       const warn = g.info?.kunden ? 'nur Kunden' : limited ? 'Öffnungszeiten beachten' : '';
       return `<div class="plan compact">
-        <span class="badge">${badge}</span>
-        <button class="g-row" data-act="ginfo" data-name="${esc(g.name)}" aria-label="Alle Infos zu ${esc(g.name)}">
-          <span class="g-name"><span class="pbadge" aria-hidden="true">P</span>${esc(g.name)}</span>
-          <span class="g-line"><span class="${cls}">${esc(s.text)}</span> · ${walkMin(g.walk)} min zu Fuss${upTxt(g)} · <b>${priceTxt}</b>${streetTxt ? ` <small class="cmp">(Strasse ${streetTxt})</small>` : ''}${warn ? ` · <span class="free-low">${warn}</span>` : ''}</span>
+        <button class="g-row" data-act="ginfo" data-name="${esc(g.name)}" aria-label="${badge}: ${esc(g.name)}, alle Infos">
+          <span class="g-top"><span class="g-name"><span class="pbadge" aria-hidden="true">P</span><span class="g-nm">${esc(g.name)}</span></span><b class="g-price${g.price == null ? ' unknown' : ''}">${g.price == null ? 'Preis ?' : priceTxt}</b></span>
+          <span class="g-line"><span class="g-tag">${badge}</span>${s.state !== 'unknown' ? `<span class="${cls}">${esc(s.text)}</span> · ` : ''}${walkMin(g.walk)} min zu Fuss${upTxt(g)}${warn ? ` · <span class="free-low">${warn}</span>` : ''}</span>
         </button>
         <button class="btn icon-only" data-act="gnav" data-name="${esc(g.name)}" aria-label="Zum Parkhaus ${esc(g.name)} fahren">${icon('navigate', 18)}</button>
       </div>`;
@@ -1714,7 +1713,7 @@ function renderResult() {
       <div class="g-facts">
         <span class="${cls}">${esc(s.text)}</span>
         <span>${icon('walk', 15)}${walkMin(g.walk)} min · ${fmtDist(garageWalkInfo(g)?.dist ?? g.walk)}${upTxt(g)}</span>
-        <span>${g.price != null ? `<b class="price">${priceTxt}</b>` : priceTxt}${streetTxt ? `<small class="cmp"> · Strasse ${streetTxt}</small>` : ''}</span>
+        <span>${g.price != null ? `<b class="price">${priceTxt}</b>` : priceTxt}${streetTxt ? `<small class="cmp"> · Strasse: ${streetTxt}</small>` : ''}</span>
         ${g.elektro && opts.evMode ? `<span>${icon('bolt', 15)}${g.elektro}</span>` : ''}
       </div>
       ${g.info?.kunden ? `<p class="meta free-low">Nur für Kunden</p>` : ''}
