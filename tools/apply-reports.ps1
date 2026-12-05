@@ -10,7 +10,7 @@ $ovPath = Join-Path $root 'data\overrides.json'
 $donePath = Join-Path $root 'reports-done.txt'
 
 # Label anlegen, falls es noch fehlt (sonst ignoriert GitHub es beim Melden)
-gh label create fahrverbot --color d97706 --description "In der App gemeldetes Fahrverbot" --force 2>$null | Out-Null
+try { gh label create fahrverbot --color d97706 --description "In der App gemeldetes Fahrverbot" --force 2>&1 | Out-Null } catch { Write-Host "Label: $($_.Exception.Message)" }
 $json = gh issue list --label fahrverbot --state open --json 'number,body,author' --limit 100
 if ($LASTEXITCODE -ne 0) { throw 'gh issue list fehlgeschlagen' }
 Add-Type -AssemblyName System.Web.Extensions
