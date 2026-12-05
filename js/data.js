@@ -241,8 +241,8 @@ export function activeEvents(lon, lat, when, data = eventData) {
     const start = new Date(ev.start), end = ev.end ? new Date(ev.end) : new Date(start.getTime() + 3 * 3600e3);
     if (when < start.getTime() - 2 * 3600e3 || when > end.getTime() + 3600e3) continue;
     const dx = (lon - v.lon) * 111320 * Math.cos(lat * Math.PI / 180), dy = (lat - v.lat) * 110540;
-    if (Math.hypot(dx, dy) > (v.radius || 1000)) continue;
-    out.push({ name: ev.name || v.name, venue: v.name, factor: v.factor ?? 0.5 });
+    if (Math.hypot(dx, dy) > (ev.radius || v.radius || 1000)) continue;
+    out.push({ name: ev.name || v.name, venue: v.name, factor: ev.factor ?? v.factor ?? 0.5 }); // Anlass kann den Ort übersteuern (z. B. Street Parade)
   }
   return out;
 }

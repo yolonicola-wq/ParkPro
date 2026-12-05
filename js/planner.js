@@ -155,7 +155,8 @@ export function rankGarages(garages, live, dest, opts) {
   const maxWalk = Math.max(opts.maxWalk * 2, 900);
   const list = [];
   for (const g of garages) {
-    const walk = haversine(g.lon, g.lat, dest.lon, dest.lat) * DETOUR;
+    // Echter Fussweg (falls geladen), sonst Luftlinie x Umweg-Faktor
+    const walk = opts.walkOf?.(g) ?? haversine(g.lon, g.lat, dest.lon, dest.lat) * DETOUR;
     if (walk > maxWalk) continue;
     const l = g.pls ? live?.get(g.pls) : null;
     const full = l ? (!l.open || l.free === 0) : false;

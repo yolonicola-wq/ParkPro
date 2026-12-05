@@ -1,7 +1,7 @@
 # Aktualisiert jede Woche die Daten der App aus den offenen Quellen und committet sie, wenn alles plausibel ist.
 # - Parkplätze & Parkhäuser: Stadt Zürich (DAV, täglich nachgeführt)
 # - Tarife der Parkleitsystem-Parkhäuser: pls-zh.ch
-# - Grossanlaesse: Eventkalender Swiss Life Arena und Hallenstadion
+# - Grossanlaesse: Eventkalender Letzigrund (FCZ, GC, Konzerte), Swiss Life Arena und Hallenstadion
 # - Strassennetz & Abbiegeverbote: OpenStreetMap (Overpass; darf fehlschlagen, dann bleibt das alte Netz)
 # Manuell starten: GitHub → Actions → "Daten aktualisieren" → "Run workflow".
 name: Daten aktualisieren
@@ -46,7 +46,7 @@ jobs:
         continue-on-error: true
         run: powershell -ExecutionPolicy Bypass -File tools\build-charging.ps1
 
-      - name: Grossanlaesse (Swiss Life Arena, Hallenstadion)
+      - name: Grossanlaesse (Letzigrund, Swiss Life Arena, Hallenstadion)
         continue-on-error: true
         run: powershell -ExecutionPolicy Bypass -File tools\build-events.ps1
 

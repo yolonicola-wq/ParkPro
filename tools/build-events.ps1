@@ -1,4 +1,4 @@
-# Holt die Termine der Grossanlaesse (Swiss Life Arena, Hallenstadion) und schreibt sie nach data/events.json.
+# Holt die Termine der Grossanlaesse (Letzigrund, Swiss Life Arena, Hallenstadion) und schreibt sie nach data/events.json.
 # Von Hand eingetragene Anlaesse (ohne "src") bleiben erhalten, automatische (src = Quelle) werden ersetzt.
 # Beide Websites erlauben den Abruf (robots.txt); wir laden wenige Seiten pro Woche mit Pause dazwischen.
 # Faellt eine Quelle aus (Website umgebaut), bleiben deren bisherige Termine stehen.
@@ -93,9 +93,36 @@ function Get-Hallenstadion {
   return ,$out
 }
 
+# --- Stadion Letzigrund (FCZ, GC, Konzerte): Liste mit Links, Datum und Beginn auf der Detailseite
+#     "Datum Samstag, 05. Dezember 2026 Beginn 20:30 Uhr"
+function Get-Letzigrund {
+  $html = Get-Page 'https://stadionletzigrund.com/events/'
+  $links = New-Object System.Collections.Generic.List[string]
+  foreach ($m in [regex]::Matches($html, 'https://stadionletzigrund\.com/news/thema/[a-z\-]+/[a-z0-9\-]+/')) {
+    if (-not $links.Contains($m.Value)) { $links.Add($m.Value) }
+  }
+  $months = @{ 'Januar' = 1; 'Februar' = 2; 'Maerz' = 3; 'April' = 4; 'Mai' = 5; 'Juni' = 6; 'Juli' = 7; 'August' = 8; 'September' = 9; 'Oktober' = 10; 'November' = 11; 'Dezember' = 12 }
+  $out = New-Object System.Collections.ArrayList
+  foreach ($l in $links) {
+    try { $page = Get-Page $l } catch { Write-Host "Letzigrund: $l nicht lesbar"; continue }
+    $t = Get-Text $page
+    $dm = [regex]::Match($t, 'Datum\s+\w+,\s*(\d{1,2})\.\s*(\S+)\s+(\d{4})(?:\s+Beginn\s+(\d{1,2})[:.](\d{2}))?')
+    if (-not $dm.Success) { Write-Host "Letzigrund: kein Datum in $l"; continue }
+    $mn = $dm.Groups[2].Value; if ($mn -match '^M.{1,2}rz') { $mn = 'Maerz' }; $mon = $months[$mn]
+    if (-not $mon) { continue }
+    $d = Get-Date -Year $dm.Groups[3].Value -Month $mon -Day $dm.Groups[1].Value -Hour 0 -Minute 0 -Second 0
+    $h1 = [regex]::Match($page, '<h1[^>]*>([\s\S]*?)</h1>')
+    $title = if ($h1.Success) { Clean-Title (Get-Text $h1.Groups[1].Value) } else { 'Anlass Letzigrund' }
+    if ($dm.Groups[4].Success -and -not ($dm.Groups[4].Value -eq '00' -and $dm.Groups[5].Value -eq '00')) { $start = $d.AddHours([int]$dm.Groups[4].Value).AddMinutes([int]$dm.Groups[5].Value) }
+    else { $start = $d.AddHours(18) }   # ohne Uhrzeit: Abend annehmen
+    [void]$out.Add((New-Event 'letzigrund' $title $start $null 'letzigrund'))
+  }
+  return ,$out
+}
+
 $data = $ser.DeserializeObject([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8))
 $old = @($data['events'])
-$sources = @{ 'swisslifearena' = ${function:Get-SwissLifeArena}; 'hallenstadion' = ${function:Get-Hallenstadion} }
+$sources = @{ 'swisslifearena' = ${function:Get-SwissLifeArena}; 'hallenstadion' = ${function:Get-Hallenstadion}; 'letzigrund' = ${function:Get-Letzigrund} }
 $fresh = @{}
 foreach ($k in $sources.Keys) {
   try {

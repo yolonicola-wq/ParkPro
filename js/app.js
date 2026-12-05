@@ -47,6 +47,7 @@ function readOpts() {
     pressureAuto: p === 'auto',
     carHeight: Number.isFinite(h) ? h : null,
     startMode: $('startMode').value,
+    walkOf: garageWalk, // echter Fussweg Parkhaus -> Ziel (falls schon geladen)
     garagePenalty: GARAGE_PENALTY,
     priceOf: (g) => garagePrice(g.info, +$('duration').value),
     qFactors: learned.factors,
@@ -943,6 +944,66 @@ async function loadApproach(origin) {
 }
 
 let planSeq = 0;
+// ---------------------------------------------------------------- Echte Fusswege Parkhaus -> Ziel
+// Luftlinie x 1.25 unterschätzt den Weg bei Flüssen, Bahngeleisen, grossen Blöcken oder am Hang deutlich (bis +35 %).
+// Darum einmal pro Ziel die echten Fusswege aller Parkhäuser in der Nähe holen (OSRM Fuss-Profil, eine Abfrage),
+// dazu die Höhe von Parkhaus und Ziel (swisstopo): bergauf zählt jeder Höhenmeter wie ~16 m Weg
+// (Schweizer Wanderformel: 300 Hm pro Stunde ≈ 12 s pro Höhenmeter).
+const CLIMB_M = 16;
+const footWalks = { key: '', map: new Map() };
+const destKey = (d) => `${d.lon.toFixed(5)},${d.lat.toFixed(5)}`;
+/** {dist, up, eff} – eff = Weg + Steigung als "gefühlte" Meter (für Minuten und Bewertung) */
+function garageWalkInfo(g) {
+  return state.dest && footWalks.key === destKey(state.dest) ? footWalks.map.get(g.name) ?? null : null;
+}
+function garageWalk(g) { return garageWalkInfo(g)?.eff ?? null; }
+/** ", 30 m bergauf" – erst ab 8 Höhenmetern erwähnenswert */
+function upTxt(g) { const up = garageWalkInfo(g)?.up || 0; return up >= 8 ? `, ${up} m bergauf` : ''; }
+/** WGS84 -> LV95 (Näherungsformel swisstopo, ~1 m genau) */
+function toLV95(lon, lat) {
+  const p = (lat * 3600 - 169028.66) / 10000, l = (lon * 3600 - 26782.5) / 10000;
+  return {
+    e: 2600072.37 + 211455.93 * l - 10938.51 * l * p - 0.36 * l * p * p - 44.54 * l ** 3,
+    n: 1200147.07 + 308807.95 * p + 3745.25 * l * l + 76.63 * p * p - 194.56 * l * l * p + 119.79 * p ** 3,
+  };
+}
+const heightCache = new Map();
+async function heightAt(lon, lat) {
+  const k = `${lon.toFixed(5)},${lat.toFixed(5)}`;
+  if (!heightCache.has(k)) {
+    const { e, n } = toLV95(lon, lat);
+    heightCache.set(k, fetch(`https://api3.geo.admin.ch/rest/services/height?easting=${e.toFixed(1)}&northing=${n.toFixed(1)}&sr=2056`, { signal: AbortSignal.timeout(6000) })
+      .then(r => (r.ok ? r.json() : null)).then(j => (j ? +j.height : null)).catch(() => null));
+  }
+  return heightCache.get(k);
+}
+async function loadGarageWalks(dest) {
+  const key = destKey(dest);
+  if (footWalks.key === key) return false;
+  const near = state.garages.filter(g => haversine(g.lon, g.lat, dest.lon, dest.lat) < 1100).slice(0, 60);
+  if (!near.length) return false;
+  try {
+    const coords = [...near.map(g => `${g.lon},${g.lat}`), `${dest.lon},${dest.lat}`].join(';');
+    const res = await fetch(`https://routing.openstreetmap.de/routed-foot/table/v1/foot/${coords}?destinations=${near.length}&annotations=distance`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return false;
+    const j = await res.json();
+    const map = new Map();
+    near.forEach((g, i) => {
+      const d = j.distances?.[i]?.[0];
+      // Nie kürzer als die Luftlinie; Ausreisser (Router fand keinen Weg) ignorieren
+      const air = haversine(g.lon, g.lat, dest.lon, dest.lat);
+      if (Number.isFinite(d) && d >= air * 0.95 && d < air * 4 + 300) map.set(g.name, { g, dist: Math.max(d, air), up: 0 });
+    });
+    // Höhen nur für die, die als Plan B/C in Frage kommen (Fussweg bis ~1.3 km)
+    const cand = [...map.values()].filter(w => w.dist <= 1300).sort((a, b) => a.dist - b.dist).slice(0, 15);
+    const [hDest, ...hs] = await Promise.all([heightAt(dest.lon, dest.lat), ...cand.map(w => heightAt(w.g.lon, w.g.lat))]);
+    cand.forEach((w, i) => { if (hDest != null && hs[i] != null) w.up = Math.max(0, Math.round(hDest - hs[i])); });
+    for (const w of map.values()) { w.eff = w.dist + w.up * CLIMB_M; delete w.g; }
+    footWalks.key = key; footWalks.map = map;
+    return true;
+  } catch { return false; } // offline: Schätzung bleibt
+}
+
 async function plan() {
   if (!state.dest) return;
   const seq = ++planSeq;
@@ -961,6 +1022,7 @@ async function plan() {
       snapSpots(graph, spotsWithin(state.spots, dest.lon, dest.lat, loadRadius + 50));
       state.graph = graph; state.graphKey = key;
     }
+    const walks = loadGarageWalks(dest); // läuft im Hintergrund, danach wird neu gerechnet
     state.origin = null; state.approach = null; state.approachRoute = null;
     if (opts.startMode === 'auto') {
       // Anfahrt vom Standort zum Ziel: die Suchrunde beginnt dort, wo diese die ersten passenden Plätze erreicht
@@ -973,6 +1035,7 @@ async function plan() {
     if (seq !== planSeq) return;
     replan();
     fitToResult();
+    walks.then((changed) => { if (changed && seq === planSeq && state.dest === dest && !nav) replan(); });
   } catch (e) {
     console.error(e);
     status('Fehler: ' + e.message, { error: true, ms: 6000 });
@@ -1189,7 +1252,7 @@ function openGarageSheet(name) {
     : `<p class="meta">Keine Tarife veröffentlicht.</p><a class="btn" href="${esc(garagePriceSearchUrl(g))}" target="_blank" rel="noopener">${icon('search', 16)} Preise suchen</a>`;
 
   const heightWarn = g.maxheight && Number.isFinite(carH) && carH > g.maxheight ? ` <b class="free-full">– zu niedrig für dein Auto (${carH} m)</b>` : '';
-  const walk = state.dest ? Math.round(haversine(g.lon, g.lat, state.dest.lon, state.dest.lat) * 1.25) : null;
+  const walk = state.dest ? Math.round(garageWalk(g) ?? haversine(g.lon, g.lat, state.dest.lon, state.dest.lat) * 1.25) : null;
 
   const fullTariff = [tariffBlock('sun', 'Tag', i.normalText), tariffBlock('moon', 'Nacht', i.nacht), tariffBlock('calendar', 'Sonn- & Feiertage', i.sonntag)].join('');
   const feat = parseFeatures(i.besonderes);
@@ -1211,7 +1274,7 @@ function openGarageSheet(name) {
     <h3 class="sec">Infos</h3>
     <div class="group">
       ${row('Adresse', esc(g.adresse))}
-      ${walk != null ? row('Zu Fuss zum Ziel', `${fmtDist(walk)} (≈ ${fmtMin(walk / 1.3)})`) : ''}
+      ${walk != null ? row('Zu Fuss zum Ziel', `${fmtDist(garageWalkInfo(g)?.dist ?? walk)}${upTxt(g)} (≈ ${walkMin(walk)} min)`) : ''}
       ${row('Öffnungszeiten', esc(i.oeffnung || ''))}
       ${row('Einfahrtshöhe', g.maxheight ? `max. ${g.maxheight} m${heightWarn}` : 'unbekannt')}
       ${row('Plätze', g.plaetze ? String(g.plaetze) : '')}
@@ -1513,7 +1576,7 @@ function renderResult() {
         <span class="badge">${badge}</span>
         <button class="g-row" data-act="ginfo" data-name="${esc(g.name)}" aria-label="Alle Infos zu ${esc(g.name)}">
           <span class="g-name"><span class="pbadge" aria-hidden="true">P</span>${esc(g.name)}</span>
-          <span class="g-line"><span class="${cls}">${esc(s.text)}</span> · ${walkMin(g.walk)} min zu Fuss · <b>${priceTxt}</b>${streetTxt ? ` <small class="cmp">(Strasse ${streetTxt})</small>` : ''}${warn ? ` · <span class="free-low">${warn}</span>` : ''}</span>
+          <span class="g-line"><span class="${cls}">${esc(s.text)}</span> · ${walkMin(g.walk)} min zu Fuss${upTxt(g)} · <b>${priceTxt}</b>${streetTxt ? ` <small class="cmp">(Strasse ${streetTxt})</small>` : ''}${warn ? ` · <span class="free-low">${warn}</span>` : ''}</span>
         </button>
         <button class="btn icon-only" data-act="gnav" data-name="${esc(g.name)}" aria-label="Zum Parkhaus ${esc(g.name)} fahren">${icon('navigate', 18)}</button>
       </div>`;
@@ -1523,7 +1586,7 @@ function renderResult() {
         <button class="icon-btn" data-act="ginfo" data-name="${esc(g.name)}" aria-label="Alle Infos zu ${esc(g.name)}">${icon('info', 20)}</button></header>
       <div class="g-facts">
         <span class="${cls}">${esc(s.text)}</span>
-        <span>${icon('walk', 15)}${walkMin(g.walk)} min · ${fmtDist(g.walk)}</span>
+        <span>${icon('walk', 15)}${walkMin(g.walk)} min · ${fmtDist(garageWalkInfo(g)?.dist ?? g.walk)}${upTxt(g)}</span>
         <span>${g.price != null ? `<b class="price">${priceTxt}</b>` : priceTxt}${streetTxt ? `<small class="cmp"> · Strasse ${streetTxt}</small>` : ''}</span>
         ${g.elektro && opts.evMode ? `<span>${icon('bolt', 15)}${g.elektro}</span>` : ''}
       </div>
@@ -1628,7 +1691,7 @@ function driveToGarage(name) {
   const simulate = $('testMode').checked;
   const dest = state.dest || { lon: g.lon, lat: g.lat, label: g.name };
   const simOrigin = haversine(g.lon, g.lat, 8.5402, 47.3779) > 700 ? { lon: 8.5402, lat: 47.3779 } : { lon: 8.5290, lat: 47.3730 };
-  const walk = haversine(g.lon, g.lat, dest.lon, dest.lat) * 1.25;
+  const walk = garageWalk(g) ?? haversine(g.lon, g.lat, dest.lon, dest.lat) * 1.25;
   nav?.stop();
   nav = startNavigation({
     map, setData, dest, loop: null, graph: state.graph, planB: { ...g, walk }, garageOnly: true, simulate, simOrigin,
