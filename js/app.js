@@ -1,6 +1,6 @@
 import { CATEGORIES, parkingStand, loadParking, loadGarages, loadGarageInfo, loadManualGarageInfo, garagePrice, loadLiveOccupancy, spotsWithin, loadTariffZones, isHighTariff, streetPrice, zonesInfo, DAY_PERMIT_CHF, loadCharging, loadChargingStatus, chargingName, loadQuartiere, quartierFactors, pressureLabel, quartiere } from './data.js';
 import { loadStreetGraph, snapSpots, nearestNode, attachGarageHeights } from './streets.js';
-import { evaluateSegments, rankGarages, planSearchLoop, autoPressure, findEntry } from './planner.js';
+import { evaluateSegments, rankGarages, planSearchLoop, autoPressure, findEntry, worstCase } from './planner.js';
 import { circlePolygon, haversine } from './geo.js';
 import { startNavigation, osrmRoute } from './nav.js';
 import { icon } from './icons.js';
@@ -1147,6 +1147,50 @@ const fmtMin = (s) => `${Math.max(1, Math.round(s / 60))} min`;
 const fmtDist = (m) => m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`;
 
 let paidOnLoop = [];
+// ---------------------------------------------------------------- Termin: Wann muss ich losfahren?
+// Rechnet rückwärts ab Termin: Anfahrt (OSRM, mit Verkehrszuschlag) + ungünstigster Fall der Suche
+// (mit Parkhaus: Runde erfolglos -> Parkhaus = garantiert; ohne: Reserve für 2 Runden) + Fussweg + Puffer.
+const APPT_BUFFER = 3 * 60;
+const hhmm = (d) => d.toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' });
+function apptDate(v) {
+  const [h, m] = v.split(':').map(Number);
+  const d = new Date(); d.setHours(h, m, 0, 0);
+  if (d < Date.now() - 5 * 60e3) d.setDate(d.getDate() + 1); // schon vorbei -> morgen
+  return d;
+}
+function trafficFactor(d) { // OSRM rechnet ohne Verkehr: Stosszeiten an Werktagen deutlich langsamer
+  const h = d.getHours() + d.getMinutes() / 60, wd = d.getDay() >= 1 && d.getDay() <= 5;
+  return wd && ((h >= 7 && h < 9) || (h >= 16 && h < 19)) ? 1.4 : 1.15;
+}
+function apptPlan(r) {
+  if (!state.appt) return null;
+  const at = apptDate(state.appt);
+  const start = r.loop?.start ?? nearestNode(state.graph, state.dest.lon, state.dest.lat);
+  const wc = worstCase(state.graph, r.loop, r.planB, start);
+  if (!wc) return { at, none: true };
+  const drive = state.approachRoute?.dur != null ? state.approachRoute.dur * trafficFactor(at) : null;
+  const total = (drive ?? 0) + wc.secs + APPT_BUFFER;
+  return { at, wc, drive, leave: new Date(at - total * 1000) };
+}
+function apptBlock(r) {
+  const p = apptPlan(r);
+  const input = `<label class="appt-in">${icon('calendar', 17)}<span>Termin um</span>
+    <input type="time" id="apptTime" value="${state.appt || ''}" aria-label="Uhrzeit des Termins">
+    ${state.appt ? `<button class="icon-btn sm" data-act="appt-clear" aria-label="Termin entfernen">${icon('x', 15)}</button>` : ''}</label>`;
+  if (!p) return `<div class="appt">${input}</div>`;
+  if (p.none) return `<div class="appt">${input}<p class="appt-note">Ohne Suchrunde und ohne Parkhaus lässt sich keine Zeit berechnen.</p></div>`;
+  const late = p.leave < Date.now();
+  const what = p.drive != null ? 'Losfahren' : 'Beim Start der Suchrunde';
+  const parts = [p.drive != null ? `Fahrt ${fmtMin(p.drive)}` : null, `Suche + Weg bis ${fmtMin(p.wc.secs)}`, `${APPT_BUFFER / 60} min Puffer`].filter(Boolean);
+  const note = p.wc.guaranteed
+    ? `${icon('shield', 14)}Garantiert: findest du auf der Runde nichts, reicht es noch ins Parkhaus.`
+    : `${icon('info', 14)}Ohne Parkhaus keine Garantie – Zeit reicht für zwei Runden (Chance pro Runde ≈ ${Math.round((r.loop?.pFound ?? 0) * 100)} %).`;
+  return `<div class="appt${late ? ' late' : ''}">${input}
+    <div class="appt-out"><b>${late ? `Zu knapp – ${what.toLowerCase()} sofort` : `${what} um ${hhmm(p.leave)}`}</b>
+      <span>${parts.join(' · ')}${p.drive == null ? ' · Standort fehlt für die Anfahrt' : ''}</span>
+      <small>${note}</small></div></div>`;
+}
+
 function renderResult() {
   const r = state.result;
   const { loop, opts } = r;
@@ -1184,6 +1228,7 @@ function renderResult() {
   applySpotStyle();
   let html = `<h2 class="dest-title">${icon('pin', 20)}<span>${esc(dest.label || 'Ziel')}</span>
     <button class="icon-btn" data-act="clear" aria-label="Ziel entfernen, zurück zur Karte">${icon('x', 18)}</button></h2>`;
+  html += apptBlock(r);
 
   // Plan A
   if (!opts.cats.length) {
@@ -1384,9 +1429,16 @@ function spotAt(pos) {
   return best;
 }
 
+// Termin-Uhrzeit: neu rechnen, sobald sie gesetzt ist
+$('results').addEventListener('change', (e) => {
+  if (e.target.id !== 'apptTime') return;
+  state.appt = e.target.value || null;
+  renderResult();
+});
 $('results').addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'clear') clearDestination();
+  if (act === 'appt-clear') { state.appt = null; renderResult(); }
   if (act === 'ginfo') openGarageSheet(e.target.closest('[data-name]').dataset.name);
   if (act === 'gnav') driveToGarage(e.target.closest('[data-name]').dataset.name);
   if (act === 'car-ics') downloadReminder();

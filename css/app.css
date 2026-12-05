@@ -711,3 +711,21 @@ body.navigating .credits { bottom: calc(max(10px, env(safe-area-inset-bottom)) +
 .qp-switch .switch { flex: none; }
 .qp-row input[type=range] { min-height: var(--tap); }
 .qp-row .row-line output { white-space: nowrap; }
+
+/* ---------- Termin: Wann losfahren? ---------- */
+.appt { margin: 0 0 12px; padding: 10px 12px; border-radius: 16px; background: var(--bg-soft); }
+.appt-in { display: flex; align-items: center; gap: 8px; font-size: .94rem; }
+.appt-in .ic { color: var(--accent); flex: none; }
+.appt-in span { flex: 1; }
+.appt-in input[type=time] {
+  font: inherit; font-size: 1rem; font-weight: 600; color: var(--fg); background: var(--bg); border: 1px solid var(--border);
+  border-radius: 10px; padding: 6px 10px; min-height: 38px; color-scheme: light dark;
+}
+.icon-btn.sm { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+.appt-out { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; gap: 3px; }
+.appt-out b { font-size: 1.25rem; letter-spacing: -.01em; }
+.appt-out span { font-size: .86rem; color: var(--muted); }
+.appt-out small { display: flex; gap: 6px; align-items: flex-start; font-size: .8rem; color: var(--muted); margin-top: 4px; }
+.appt-out small .ic { flex: none; margin-top: 1px; color: #16a34a; }
+.appt.late .appt-out b { color: #dc2626; }
+.appt-note { margin: 8px 0 0; font-size: .84rem; color: var(--muted); }

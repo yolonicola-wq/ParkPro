@@ -268,6 +268,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
     pFound: (1 - q) * (1 - best.pnf), expectedTotal: best.J,
     expFree: (1 - q) * expFree, // erwartete Anzahl freier Plätze, an denen man vorbeifährt
     garageFaster: false, garageDirect: init.J,
+    endNode: route.length ? edges[route[route.length - 1]].to : startNode,
   };
 }
 
@@ -342,4 +343,20 @@ export function findEntry(graph, coords, dest, opts) {
     }
   }
   return null;
+}
+
+/**
+ * Ungünstigster Fall ab Start der Suchrunde bis zu Fuss am Ziel (Sekunden) – für "Wann muss ich losfahren?".
+ * Mit Parkhaus: ganze Runde ohne Erfolg, dann ins Parkhaus -> garantiert. Ohne Parkhaus: Reserve für zwei Runden, keine Garantie.
+ */
+export function worstCase(graph, loop, garage, startNode) {
+  const hasLoop = loop && loop.route.length;
+  const street = hasLoop ? loop.driveTime + PARK_STREET + loop.maxWalk / WALK_SPEED : 0;
+  if (garage) {
+    const node = graph.nodes[hasLoop ? loop.endNode : startNode];
+    const viaGarage = (hasLoop ? loop.driveTime : 0) + garageTime(node, garage);
+    return { secs: Math.max(street, viaGarage), guaranteed: true, search: hasLoop ? loop.driveTime : 0, garage: garageTime(node, garage) };
+  }
+  if (!hasLoop) return null;
+  return { secs: 2 * loop.driveTime + PARK_STREET + loop.maxWalk / WALK_SPEED, guaranteed: false, search: 2 * loop.driveTime, rounds: 2 };
 }

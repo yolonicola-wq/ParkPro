@@ -80,7 +80,7 @@ export async function osrmRoute(from, to) {
         const m = osrmManeuver(step);
         if (m) maneuvers.push({ idx, ...m });
       }
-      return { coords, maneuvers, dist: r.distance };
+      return { coords, maneuvers, dist: r.distance, dur: r.duration };
     } catch (e) { lastErr = e; }
   }
   throw lastErr || new Error('Routing nicht erreichbar');
