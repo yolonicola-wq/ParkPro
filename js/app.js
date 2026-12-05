@@ -30,8 +30,10 @@ function readOpts() {
   return {
     cats,
     duration: +$('duration').value,
-    maxWalk: +$('maxWalk').value,
-    allowGarage: $('allowGarage').checked,
+    // "Sicher einen Platz": kein Parkhaus, notfalls länger suchen und weiter laufen
+    sure: $('sureMode').checked,
+    maxWalk: $('sureMode').checked ? Math.max(+$('maxWalk').value, 700) : +$('maxWalk').value,
+    allowGarage: $('allowGarage').checked && !$('sureMode').checked,
     preferFree: $('preferFree').checked,
     evMode: $('evMode').checked,
     pressure: p === 'auto' ? autoPressure() : p,
@@ -50,7 +52,7 @@ function saveSettings() {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       cats: readOpts().cats, duration: $('duration').value, maxWalk: $('maxWalk').value,
-      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, testMode: $('testMode').checked, evMode: $('evMode').checked, pressure: $('pressure').value,
+      allowGarage: $('allowGarage').checked, preferFree: $('preferFree').checked, testMode: $('testMode').checked, evMode: $('evMode').checked, sureMode: $('sureMode').checked, pressure: $('pressure').value,
       carHeight: $('carHeight').value, startMode2: $('startMode').value,
     }));
   } catch { /* Speicher nicht verfügbar */ }
@@ -64,6 +66,7 @@ function restoreSettings() {
   if (s.startMode2) $('startMode').value = s.startMode2; // neu: Standard "wo ich ankomme" (alte Einstellung wird ignoriert)
   if (s.allowGarage != null) $('allowGarage').checked = s.allowGarage;
   if (s.preferFree != null) $('preferFree').checked = s.preferFree;
+  if (s.sureMode != null) $('sureMode').checked = s.sureMode;
   if (s.testMode != null) $('testMode').checked = s.testMode;
   if (s.evMode != null) $('evMode').checked = s.evMode;
 }
@@ -670,6 +673,7 @@ $('searchForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const q = $('destInput').value.trim();
   if (!q) return;
+  clearTimeout(search.timer); search.ctrl?.abort();
   if (search.hits.length) { pickHit(search.hits[Math.max(0, search.active)]); return; }
   try {
     status('Suche Adresse …');
@@ -690,6 +694,7 @@ $('searchForm').addEventListener('submit', async (ev) => {
 });
 
 function pickHit(h) {
+  clearTimeout(search.timer); search.ctrl?.abort(); // noch laufende Vorschlags-Suche darf die Liste nicht wieder öffnen
   search.hits = []; search.active = -1; renderSuggestions();
   $('destInput').value = h.title;
   $('destInput').blur();
@@ -1188,6 +1193,9 @@ function renderResult() {
       <p class="meta">${r.candidates ? 'Ein Parkhaus ist hier klar schneller als die Suche auf der Strasse.' : `Keine passenden Strassenparkplätze innerhalb von ${opts.maxWalk} m Fussweg${opts.duration > 60 ? ' für diese Parkdauer (Blaue Zone erlaubt nur 1 h)' : ''}.`}</p></div>`;
   } else {
     const chance = Math.round(loop.pFound * 100);
+    // Erwartete freie Plätze unterwegs (Summe der Einzelwahrscheinlichkeiten) – greifbarer als nur Prozent
+    const ef = loop.expFree ?? 0;
+    const freeTxt = ef < 0.75 ? '< 1' : `≈ ${Math.round(ef)}`;
     // Plätze pro Art auf der Runde (in der Farbe der Karte) – Gebühr mit Preis für die gewählte Dauer
     const SHORT = { 0: 'Blaue Zone', 1: 'Weiss gratis', 2: 'Gebühr', 3: 'Behinderte', 4: 'E-Laden' };
     const paidPrices = new Set(paidOnLoop.map(sp => streetPrice(opts.duration, sp.high)));
@@ -1199,11 +1207,11 @@ function renderResult() {
       : opts.startMode === 'auto' ? 'Start beim Ziel (Standort unbekannt)' : 'Start beim Ziel';
     const gTip = loop.garageFaster && r.planB && loop.garageSecs < loop.expectedTotal;
     html += `<div class="plan primary">
-      <header><span class="badge">Plan A</span><h3>Suchrunde</h3><span class="plan-sub">${fmtDist(loop.dist)} · ${fmtMin(loop.driveTime)}</span></header>
+      <header><span class="badge">Plan A</span><h3>Suchrunde${opts.sure ? ` <span class="sure-tag">${icon('shield', 13)}sicher</span>` : ''}</h3><span class="plan-sub">${fmtDist(loop.dist)} · ${fmtMin(loop.driveTime)}</span></header>
       <div class="stats">
-        <div class="stat"><b>${chance} %</b><span>Chance</span></div>
-        <div class="stat"><b>${fmtMin(loop.expectedTotal)}</b><span>Suche + Weg</span></div>
-        <div class="stat"><b>≤ ${fmtDist(loop.maxWalk)}</b><span>zu Fuss</span></div>
+        <div class="stat" title="Erwartete freie Plätze auf der Runde · Chance, mindestens einen zu finden"><b>${freeTxt} frei</b><span>${chance} % Chance</span></div>
+        ${opts.sure ? `<div class="stat"><b>≤ ${fmtMin(loop.driveTime)}</b><span>Runde</span></div>` : `<div class="stat"><b>${fmtMin(loop.expectedTotal)}</b><span>Suche + Weg</span></div>`}
+        <div class="stat"><b>≤ ${walkMin(loop.maxWalk)} min</b><span>${fmtDist(loop.maxWalk)} zu Fuss</span></div>
       </div>
       <div class="mixes" aria-label="Parkplätze auf der Runde">${mix}</div>
       <p class="meta start-line">${icon('flag', 15)}<span>${startTxt}</span></p>
@@ -1389,27 +1397,60 @@ $('results').addEventListener('click', (e) => {
 });
 
 // ---------------------------------------------------------------- UI-Ereignisse
-$('maxWalk').addEventListener('input', () => { $('maxWalkOut').textContent = `${$('maxWalk').value} m`; updateSummary(); });
-for (const el of document.querySelectorAll('#settingsSheet input, #settingsSheet select, #catChips input')) {
+// Fussweg in Metern und Minuten (~80 m pro Minute), damit man sich's vorstellen kann
+function walkMin(m) { return Math.max(1, Math.round(m / 80)); }
+function walkTxt(m) { return `${m} m · ${walkMin(m)} min`; }
+$('maxWalk').addEventListener('input', updateSummary);
+for (const el of document.querySelectorAll('#settingsSheet input, #settingsSheet select, #catChips input, #sureMode')) {
   el.addEventListener('change', () => {
     saveSettings();
     updateSummary();
     if (el.id === 'evMode') applyEvMode();
     if (!state.dest) return;
-    if (el.id === 'startMode' || el.id === 'maxWalk') plan(); else replan();
+    if (el.id === 'startMode' || el.id === 'maxWalk' || el.id === 'sureMode') plan(); else replan();
   });
 }
 
-// Einstellungsfenster (iOS-Sheet): Chip unter der Suche öffnet es, "Fertig", Tippen daneben oder Esc schliesst es.
+// Schnellfilter: Dauer-Chip öffnet ein Mini-Panel mit zwei Schiebern (Parkdauer, Fussweg).
+// Die Schieber steuern die "echten" Felder im Einstellungsfenster, damit Speichern/Neuplanen gleich bleibt.
+const DUR_STOPS = [30, 60, 120, 180, 240, 1440];
+const durShort = (d) => d >= 1440 ? 'Tag' : d < 60 ? `${d} min` : `${d / 60} h`;
+const durLong = (d) => d >= 1440 ? 'ganzer Tag' : d < 60 ? `${d} min` : `${d / 60} h`;
+const durIdx = (d) => { const i = DUR_STOPS.findIndex(x => x >= d); return i < 0 ? DUR_STOPS.length - 1 : i; };
 function updateSummary() {
-  const d = +$('duration').value;
-  const dur = d >= 1440 ? 'ganzer Tag' : d < 60 ? `${d} min` : `${d / 60} h`;
-  $('settingsSummary').textContent = `${dur} · ${$('maxWalk').value} m`;
-  $('openSettings').setAttribute('aria-label', `Einstellungen: Parkdauer ${dur}, Fussweg bis ${$('maxWalk').value} Meter`);
+  const d = +$('duration').value, w = $('maxWalk').value;
+  $('durChipText').textContent = durShort(d);
+  $('durChip').setAttribute('aria-label', `Parkdauer ${durLong(d)}, Fussweg bis ${w} Meter – ändern`);
+  $('qpDur').value = durIdx(d); $('qpDurOut').textContent = durLong(d);
+  // Im Sicher-Modus gilt mindestens 700 m – das zeigen, statt den Schieber zu verstecken
+  $('qpWalk').value = w; $('qpWalkOut').textContent = walkTxt($('sureMode').checked ? Math.max(+w, 700) : +w);
+  $('maxWalkOut').textContent = walkTxt(+w);
+  $('durChip').classList.toggle('is-sure', $('sureMode').checked);
 }
+$('durChip').insertAdjacentHTML('afterbegin', icon('clock', 17, 'ic-clock') + icon('shield', 17, 'ic-sure'));
+$('openSettings').insertAdjacentHTML('afterbegin', icon('sliders', 17));
+$('openSettings').insertAdjacentHTML('beforeend', icon('chevron', 15));
+const pop = $('quickPop');
+function setPop(open) {
+  if (open === !pop.hidden) return;
+  pop.hidden = !open;
+  $('durChip').setAttribute('aria-expanded', String(open));
+  $('durChip').classList.toggle('is-open', open);
+}
+$('durChip').addEventListener('click', () => setPop(pop.hidden));
+document.addEventListener('pointerdown', (e) => { if (!pop.hidden && !pop.contains(e.target) && !$('durChip').contains(e.target)) setPop(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pop.hidden) { setPop(false); $('durChip').focus(); } });
+$('qpDur').addEventListener('input', () => {
+  const d = DUR_STOPS[+$('qpDur').value];
+  $('qpDurOut').textContent = durLong(d); $('durChipText').textContent = durShort(d);
+});
+$('qpDur').addEventListener('change', () => { $('duration').value = DUR_STOPS[+$('qpDur').value]; $('duration').dispatchEvent(new Event('change')); });
+$('qpWalk').addEventListener('input', () => { $('maxWalk').value = $('qpWalk').value; $('maxWalk').dispatchEvent(new Event('input')); });
+$('qpWalk').addEventListener('change', () => $('maxWalk').dispatchEvent(new Event('change')));
+
+// Einstellungsfenster (iOS-Sheet): "Alle Einstellungen" öffnet es, "Fertig", Tippen daneben oder Esc schliesst es.
 const dlg = $('settingsSheet');
-$('openSettings').innerHTML = `${icon('sliders', 18)}${$('openSettings').innerHTML}`;
-$('openSettings').addEventListener('click', () => dlg.showModal());
+$('openSettings').addEventListener('click', () => { setPop(false); dlg.showModal(); });
 $('settingsDone').addEventListener('click', () => closeSheet(dlg));
 // ---------------------------------------------------------------- Bottom Sheet (Handy)
 // Drei Rasthöhen wie ein iOS-Sheet: klein / mittel / gross. Ziehen am Griff oder Tippen zum Wechseln.
@@ -1461,7 +1502,7 @@ setSheet(0); // ohne Ziel klein, damit die Karte sichtbar ist
 
 restoreSettings();
 mapReady.then(() => { if (!state.dest) { renderHome(); if (getParked()) setSheet(1); } });
-$('maxWalkOut').textContent = `${$('maxWalk').value} m`;
+// (Fussweg-Text setzt updateSummary)
 updateSummary();
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {

@@ -79,7 +79,7 @@ a { color: var(--accent); }
   flex: none; width: 32px; height: 32px; border-radius: 9px; background: var(--accent-bg); color: #fff;
   display: grid; place-items: center; font-weight: 800;
 }
-.searchbar input {
+.searchbar form input {
   flex: 1; min-width: 0; min-height: var(--tap); border: 0; outline: 0; background: transparent; color: var(--fg);
   font: inherit; font-size: 1rem; /* ≥ 16 px: iOS zoomt sonst beim Antippen */ padding: 0 4px;
 }
@@ -671,3 +671,43 @@ body.navigating .credits { bottom: calc(max(10px, env(safe-area-inset-bottom)) +
   .splash-scene .car-me { transform: translate(141px, 39px) rotate(-90deg); }
   .splash-scene .bay-p, .splash-scene .beam { opacity: 0; }
 }
+
+/* ---------- Schnellfilter v2: alles in einer Zeile, Dauer-Chip mit Mini-Panel ---------- */
+.quick { overflow: visible; gap: 6px; }
+.quick .chips { gap: 6px; flex: 1 1 auto; display: flex; }
+.quick .chip { flex: 1 1 auto; justify-content: center; padding: 0 10px; gap: 6px; font-size: .9rem; min-width: 0; }
+.quick .chip i { width: 10px; height: 10px; }
+.dur-chip { flex: 0 0 auto !important; font: inherit; font-size: .9rem; font-weight: 600; color: var(--fg); }
+.dur-chip .ic { color: var(--accent); }
+.dur-chip.is-open { border-color: var(--accent) !important; background: color-mix(in srgb, var(--accent) 16%, var(--glass)) !important; }
+.suggestions:not([hidden]) ~ .quick-pop { display: none; }
+.quick-pop {
+  margin-top: 4px; padding: 14px 16px 8px; border-radius: 18px;
+  background: var(--glass); border: 1px solid var(--glass-border);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .18);
+  transform-origin: top left; animation: pop-in .22s var(--ease);
+}
+@keyframes pop-in { from { opacity: 0; transform: translateY(-6px) scale(.97); } }
+@media (prefers-reduced-motion: reduce) { .quick-pop { animation: none; } }
+.qp-row { display: block; margin-bottom: 12px; }
+.qp-row .row-line { display: flex; justify-content: space-between; align-items: baseline; font-size: .92rem; margin-bottom: 4px; }
+.qp-row output { font-weight: 700; color: var(--accent); }
+.qp-row input[type=range] { width: 100%; }
+.qp-ticks { display: flex; justify-content: space-between; font-size: .72rem; color: var(--muted); padding: 0 6px; margin-top: 2px; }
+.qp-more {
+  display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); margin: 0 -8px; min-height: var(--tap);
+  padding: 0 8px; border: 0; border-top: 1px solid var(--border); background: none; font: inherit; font-size: .92rem; color: var(--fg); cursor: pointer;
+}
+.qp-more span { flex: 1; text-align: left; }
+.qp-more .ic:first-child { color: var(--accent); }
+.qp-more .ic:last-child { color: var(--muted); }
+.dur-chip .ic-sure, .dur-chip.is-sure .ic-clock { display: none; }
+.dur-chip.is-sure .ic-sure { display: inline-block; color: #16a34a; }
+.qp-switch { display: flex; align-items: center; gap: 12px; padding: 4px 0 10px; font-size: .92rem; cursor: pointer; }
+.qp-switch > span { flex: 1; }
+.qp-switch small { display: block; color: var(--muted); font-size: .78rem; margin-top: 2px; }
+.sure-tag { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 600; vertical-align: middle; color: #16a34a; background: color-mix(in srgb, #16a34a 14%, transparent); }
+.qp-switch .switch { flex: none; }
+.qp-row input[type=range] { min-height: var(--tap); }
+.qp-row .row-line output { white-space: nowrap; }

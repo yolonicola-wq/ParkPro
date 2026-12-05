@@ -51,6 +51,9 @@ const NO_FALLBACK = 900;     // s wenn kein Parkhaus erlaubt ist: "weiter suchen
 const BEAM = 250;
 const MAX_STEPS = 90;
 const MAX_DRIVE = 15 * 60;   // s maximale Suchrunde
+const NO_FALLBACK_SURE = 3600; // "Sicher einen Platz": nichts finden zählt wie eine Stunde
+const MAX_DRIVE_SURE = 25 * 60;
+const MAX_STEPS_SURE = 150;
 
 export function spotAllowed(spot, opts) {
   if (!opts.cats.includes(spot.cat)) return false;
@@ -137,7 +140,7 @@ export function evaluateSegments(graph, dest, opts) {
       // Darum zählen n Plätze nur wie n^CORRELATION unabhängige.
       const nEff = Math.pow(ok.length, CORRELATION);
       const pFind = 1 - Math.exp(logNone / ok.length * nEff);
-      s.val = { pFind, walk: wSum / pSum, extra: xSum / pSum, maxWalk: maxW, spots: ok };
+      s.val = { pFind, expFree: pSum, walk: wSum / pSum, extra: xSum / pSum, maxWalk: maxW, spots: ok };
       total += ok.length;
     }
   }
@@ -177,6 +180,7 @@ function garageTime(node, garage) {
 }
 
 function fallbackCost(node, garage, opts) {
+  if (opts.sure) return NO_FALLBACK_SURE; // kein Parkhaus gewünscht: nicht finden ist sehr teuer -> Runde mit höchster Chance
   if (!garage || !opts.allowGarage) return NO_FALLBACK;
   const drive = haversine(node.lon, node.lat, garage.lon, garage.lat) * 1.4 / DRIVE_SPEED;
   // Preis zählt wie bei Gebührenplätzen (1 CHF ~ 20 s); unbekannt -> ~CHF 4/h
@@ -203,10 +207,11 @@ export function planSearchLoop(graph, startNode, opts, garage) {
   let bestRoute = null; // beste nicht-leere Runde (der Nutzer will zuerst auf der Strasse suchen)
   let beam = [init];
 
-  for (let step = 0; step < MAX_STEPS && beam.length; step++) {
+  const maxSteps = opts.sure ? MAX_STEPS_SURE : MAX_STEPS, maxDrive = opts.sure ? MAX_DRIVE_SURE : MAX_DRIVE;
+  for (let step = 0; step < maxSteps && beam.length; step++) {
     const next = new Map();
     for (const st of beam) {
-      if (st.pnf < 0.01 || st.t > MAX_DRIVE) continue;
+      if (st.pnf < 0.01 || st.t > maxDrive) continue;
       const outs = out[st.node].filter(eid => turnOk(st.prevEdge, eid)); // Abbiegeverbote
       let cand = outs.filter(eid => edges[eid].seg !== st.prevSeg);
       if (!cand.length) cand = outs; // Sackgasse: hier darf man wenden
@@ -248,7 +253,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
   route.reverse();
 
   const seenSegs = new Set();
-  let dist = 0, spotsPassed = 0, reused = 0, maxWalk = 0;
+  let dist = 0, spotsPassed = 0, reused = 0, maxWalk = 0, expFree = 0;
   const byCat = {}; // Plätze pro Art (Blaue Zone, weiss gratis, ...) auf der Runde
   for (const eid of route) {
     const e = edges[eid];
@@ -256,11 +261,12 @@ export function planSearchLoop(graph, startNode, opts, garage) {
     if (seenSegs.has(e.seg)) { reused++; continue; }
     seenSegs.add(e.seg);
     const v = segs[e.seg].val;
-    if (v) { spotsPassed += v.spots.length; for (const sp of v.spots) byCat[sp.cat] = (byCat[sp.cat] || 0) + 1; maxWalk = Math.max(maxWalk, v.maxWalk); }
+    if (v) { spotsPassed += v.spots.length; expFree += v.expFree; for (const sp of v.spots) byCat[sp.cat] = (byCat[sp.cat] || 0) + 1; maxWalk = Math.max(maxWalk, v.maxWalk); }
   }
   return {
     route, dist, driveTime: best.t, spotsPassed, byCat, reused, maxWalk,
     pFound: (1 - q) * (1 - best.pnf), expectedTotal: best.J,
+    expFree: (1 - q) * expFree, // erwartete Anzahl freier Plätze, an denen man vorbeifährt
     garageFaster: false, garageDirect: init.J,
   };
 }
