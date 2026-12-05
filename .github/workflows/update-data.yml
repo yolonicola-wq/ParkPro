@@ -30,7 +30,7 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Parkplätze und Parkhäuser (Stadt Zürich)
         run: powershell -ExecutionPolicy Bypass -File tools\build-data.ps1 -Download
@@ -84,8 +84,16 @@ jobs:
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) { Write-Host 'Keine Aenderungen.'; exit 0 }
           git commit -m "Daten aktualisiert (automatisch)"
-          git push
-          if ($LASTEXITCODE -ne 0) { throw 'git push fehlgeschlagen' }
+          # Wurde waehrend des Laufs etwas anderes gepusht, zuerst den neuen Stand holen (bis 3 Versuche).
+          # Der Job aendert nur data/, darum gibt es dabei keine Konflikte mit Code-Aenderungen.
+          $ok = $false
+          for ($i = 1; $i -le 3 -and -not $ok; $i++) {
+            git pull --rebase origin main
+            if ($LASTEXITCODE -ne 0) { git rebase --abort; throw 'Rebase fehlgeschlagen (Konflikt in data/?)' }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -eq 0) { $ok = $true } else { Write-Host "Push abgelehnt, Versuch $i"; Start-Sleep -Seconds (5 * $i) }
+          }
+          if (-not $ok) { throw 'git push fehlgeschlagen' }
 
       - name: Uebernommene Meldungen schliessen
         if: success()
