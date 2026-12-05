@@ -622,7 +622,7 @@ export function startNavigation(ctx) {
     startTracking();
   })();
 
-  return { stop };
+  return { stop, confirmStop };
 }
 
 // ------------------------------------------------------------------ Helfer

@@ -1428,7 +1428,7 @@ addEventListener('popstate', () => {
   if (!histEntry) return;
   histEntry = false;
   overlays.pop()?.close();
-  if (overlays.length) { history.pushState({ ppOverlay: 1 }, ''); histEntry = true; }
+  if (overlays.length && !histEntry) { history.pushState({ ppOverlay: 1 }, ''); histEntry = true; }
 });
 for (const d of document.querySelectorAll('dialog')) {
   let release = null;
@@ -1768,6 +1768,11 @@ function fitToResult() {
 
 // ---------------------------------------------------------------- Navigation
 let nav = null;
+// Zurück-Geste während der Navigation: nicht die App verlassen, sondern "Navigation beenden?" fragen
+let navGuard = null;
+function guardNav() {
+  navGuard = backable(() => { navGuard = null; if (nav) { nav.confirmStop(); guardNav(); } });
+}
 async function startNav(simulate) {
   if (!state.result?.loop?.route.length) return;
   // iOS erlaubt Sprachausgabe nur, wenn sie direkt durch einen Tipp gestartet wird -> hier freischalten
@@ -1786,6 +1791,7 @@ async function startNav(simulate) {
   const r = state.result;
   if (!r?.loop?.route.length) return;
   nav?.stop();
+  navGuard?.(); guardNav();
   nav = startNavigation({
     map, setData, dest: state.dest, loop: r.loop, graph: state.graph, planB: r.planB, simulate, approach: state.approachRoute,
     simSpeed: +new URLSearchParams(location.search).get('simspeed') || 1, // nur zum Testen: ?simspeed=8
@@ -1799,6 +1805,7 @@ async function startNav(simulate) {
       recordTrip({ q: q ?? -1, time: Date.now(), predicted: r.loop.pFound, found, searchSecs });
     },
     onExit: ({ parked } = {}) => {
+      navGuard?.(); navGuard = null;
       nav = null;
       if (simulate) { Object.assign(state, keep); if (!parked) replan(); } // Testfahrt-Anfahrt nicht behalten
       if (parked) { clearDestination(); setSheet(1); } else if (state.result) { renderResult(); fitToResult(); } },
@@ -1820,12 +1827,14 @@ function driveToGarage(name) {
   const simOrigin = haversine(g.lon, g.lat, 8.5402, 47.3779) > 700 ? { lon: 8.5402, lat: 47.3779 } : { lon: 8.5290, lat: 47.3730 };
   const walk = garageWalk(g) ?? haversine(g.lon, g.lat, dest.lon, dest.lat) * 1.25;
   nav?.stop();
+  navGuard?.(); guardNav();
   nav = startNavigation({
     map, setData, dest, loop: null, graph: state.graph, planB: { ...g, walk }, garageOnly: true, simulate, simOrigin,
     simSpeed: +new URLSearchParams(location.search).get('simspeed') || 1,
     status: (msg, ms) => status(msg, { ms: ms || 0 }),
     replanLoop, spotAt, duration: readOpts().duration,
     onExit: ({ parked } = {}) => {
+      navGuard?.(); navGuard = null;
       nav = null;
       if (parked) { clearDestination(); setSheet(1); } else if (state.result) { renderResult(); fitToResult(); } // Karte zurück auf die Suchrunde
     },
