@@ -794,3 +794,4 @@ div.appt .appt-note { flex: 1; margin: 0; }
   border-radius: 10px; padding: 4px 8px; min-height: 38px; color-scheme: light dark;
 }
 .stat span .ic { vertical-align: -1px; }
+.plan.note header { margin-bottom: 4px; } .plan.note h3 { font-size: 1rem; }

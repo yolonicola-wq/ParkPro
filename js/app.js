@@ -1190,6 +1190,15 @@ function apptBlock(r) {
       <small>${note}</small></div></details>`;
 }
 
+/** Warum gibt es keine Suchrunde? Konkret sagen, wie lange man in der Nähe auf der Strasse parkieren darf. */
+function noLoopText(opts, dest) {
+  const near = spotsWithin(state.spots, dest.lon, dest.lat, opts.maxWalk).filter(s => opts.cats.includes(s.cat));
+  if (!near.length) return `Keine Strassenparkplätze der gewählten Arten innerhalb von ${opts.maxWalk} m Fussweg.`;
+  const maxDur = Math.max(...near.map(s => s.dauer || 1440));
+  if (maxDur < opts.duration) return `In ${opts.maxWalk} m Umkreis darf man auf der Strasse höchstens ${maxDur >= 60 ? `${maxDur / 60} h` : `${maxDur} min`} parkieren – für ${opts.duration >= 1440 ? 'einen ganzen Tag' : `${opts.duration / 60} h`} bleibt nur das Parkhaus.`;
+  return `Keine passenden Strassenparkplätze innerhalb von ${opts.maxWalk} m Fussweg.`;
+}
+
 // ---------------------------------------------------------------- Kennzahlen antippen -> direkt anpassen
 // Chance: "Sicher einen Platz" + Fussweg · Zeit: Parkhaus als Ausweg + Fussweg · Fussweg: Schieber.
 function statBtn(key, inner) {
@@ -1270,8 +1279,8 @@ function renderResult() {
   if (!opts.cats.length) {
     html += `<div class="plan"><p class="meta">Keine Strassenparkplätze gewählt – nur Parkhäuser.</p></div>`;
   } else if (!loop || !loop.route.length) {
-    html += `<div class="plan"><header><span class="badge">Plan A</span><h3>Keine Suchrunde</h3></header>
-      <p class="meta">${r.candidates ? 'Ein Parkhaus ist hier klar schneller als die Suche auf der Strasse.' : `Keine passenden Strassenparkplätze innerhalb von ${opts.maxWalk} m Fussweg${opts.duration > 60 ? ' für diese Parkdauer (Blaue Zone erlaubt nur 1 h)' : ''}.`}</p></div>`;
+    html += `<div class="plan note"><header><h3>Keine Suchrunde auf der Strasse</h3></header>
+      <p class="meta">${r.candidates ? 'Ein Parkhaus ist hier klar schneller als die Suche auf der Strasse.' : noLoopText(opts, dest)}</p></div>`;
   } else {
     const chance = Math.round(loop.pFound * 100);
     // Erwartete freie Plätze unterwegs (Summe der Einzelwahrscheinlichkeiten) – greifbarer als nur Prozent
@@ -1369,7 +1378,7 @@ function fitToResult() {
   const wide = window.innerWidth >= 820;
   map.fitBounds(b, {
     padding: wide ? { top: 60, bottom: 60, left: 430, right: 60 } : { top: 140, bottom: Math.min(detents()[sheet.idx], window.innerHeight * 0.6) + 16, left: 24, right: 24 },
-    maxZoom: 17, duration: reduceMotion.matches ? 0 : 800,
+    maxZoom: 17, duration: reduceMotion.matches ? 0 : 800, pitch: 0, bearing: 0, // nach der Navigation wieder flach und genordet
   });
 }
 
@@ -1404,7 +1413,7 @@ async function startNav(simulate) {
     onExit: ({ parked } = {}) => {
       nav = null;
       if (simulate) { Object.assign(state, keep); if (!parked) replan(); } // Testfahrt-Anfahrt nicht behalten
-      if (parked) { clearDestination(); setSheet(1); } else if (state.result) renderResult(); },
+      if (parked) { clearDestination(); setSheet(1); } else if (state.result) { renderResult(); fitToResult(); } },
   });
 }
 
@@ -1430,7 +1439,7 @@ function driveToGarage(name) {
     replanLoop, spotAt, duration: readOpts().duration,
     onExit: ({ parked } = {}) => {
       nav = null;
-      if (parked) { clearDestination(); setSheet(1); } else if (state.result) renderResult();
+      if (parked) { clearDestination(); setSheet(1); } else if (state.result) { renderResult(); fitToResult(); } // Karte zurück auf die Suchrunde
     },
   });
 }

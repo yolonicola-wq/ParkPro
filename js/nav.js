@@ -557,7 +557,8 @@ export function startNavigation(ctx) {
     el.root.hidden = true;
     el.sheet.hidden = true;
     document.body.classList.remove('navigating');
-    map.easeTo({ pitch: 0, bearing: 0, duration: reduceMotion.matches ? 0 : 600 });
+    // Kamera-Innenabstand der Navigation zurücksetzen – sonst passt danach kein fitBounds mehr (bricht still ab)
+    map.easeTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 0 });
     ctx.onExit?.({ parked: !!s.didPark });
   }
 
