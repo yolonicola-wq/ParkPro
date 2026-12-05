@@ -457,7 +457,8 @@ function openPopup(lngLat, html, target) {
     closePopup();
     setDestination(target);
   });
-  popup.on('close', () => { if (popup?.getElement() === el) popup = null; });
+  const release = backable(closePopup);
+  popup.on('close', () => { release(); if (popup?.getElement() === el) popup = null; });
   requestAnimationFrame(() => keepPopupVisible(el));
 }
 
@@ -477,7 +478,8 @@ function keepPopupVisible(el) {
 }
 const goBtn = `<button class="btn primary pp-go" data-act="go">${icon('navigate', 16)} Hierhin fahren</button>`;
 
-const fmtDur = (min) => (min >= 60 ? `${+(min / 60).toFixed(1)} h` : `${min} min`);
+/** 45 → "45 min", 120 → "2 h", 75 → "1 h 15" */
+const fmtDur = (min) => min < 60 ? `${min} min` : min % 60 ? `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}` : `${min / 60} h`;
 const chf = (x) => (x === 0 ? 'gratis' : `CHF ${Number.isInteger(x) ? `${x}.–` : x.toFixed(2)}`);
 
 /** Info-Blase eines Strassenparkplatzes: Art, Höchstdauer und was er kostet. */
@@ -979,7 +981,13 @@ function fitSheetToContent() {
 function showPanel(on) {
   $('panel').classList.toggle('is-empty', !on);
   document.body.classList.toggle('panel-open', on);
+  // Weggewischt: kleiner Knopf unten holt es zurück (sonst wären die Anlässe bis zum nächsten Ziel weg)
+  const peek = !on && state.homeHidden && !state.dest && !nav && !!$('results').innerHTML.trim();
+  $('homePeek').hidden = !peek;
+  if (peek) $('homePeekText').textContent = [getParked() && 'Mein Auto', upcomingEvents(Date.now(), 12).length && 'Anlässe'].filter(Boolean).join(' & ') || 'Anzeigen';
 }
+$('homePeek').insertAdjacentHTML('afterbegin', icon('chevron', 14, 'ic-up'));
+$('homePeek').addEventListener('click', () => { state.homeHidden = false; renderHome(); setSheet(Math.max(1, sheet.idx)); });
 
 function downloadReminder() {
   const rec = getParked();
@@ -1333,6 +1341,7 @@ function openGarageSheet(name) {
 
   // Preise
   const durs = [[30, '30 min'], [60, '1 h'], [120, '2 h'], [180, '3 h'], [240, '4 h'], [480, '8 h'], [1440, 'ganzer Tag']];
+  if (want < 1440 && !durs.some(([m]) => m === want)) { durs.push([want, fmtDur(want)]); durs.sort((a, b) => a[0] - b[0]); }
   const prices = durs.map(([m, t]) => [m, t, garagePrice(i, m)]).filter(([, , p]) => p != null);
   const priceHtml = prices.length
     ? `<div class="price-grid">${prices.map(([m, t, p]) => `<div class="${m === want ? 'is-want' : ''}"><span>${t}</span><b>${p === 0 ? 'gratis' : `CHF ${fmtChf(p)}`}</b></div>`).join('')}</div>`
@@ -1398,6 +1407,36 @@ for (const d of document.querySelectorAll('dialog.modal')) {
   d.addEventListener('cancel', (e) => { e.preventDefault(); closeSheet(d); }); // Esc / Zurück-Geste
   d.addEventListener('click', (e) => { if (e.target === d) closeSheet(d); });  // Tippen auf den Hintergrund
 }
+// Zurück-Geste (iPhone: vom Rand wischen, Android: Zurück) schliesst zuerst das offene Fenster
+// statt die App zu verlassen. Solange etwas offen ist, liegt genau ein eigener Eintrag im Verlauf.
+const overlays = [];
+let histEntry = false, skipPop = false;
+function backable(close) {
+  const o = { close };
+  overlays.push(o);
+  if (!histEntry) { history.pushState({ ppOverlay: 1 }, ''); histEntry = true; }
+  return () => { // anders geschlossen (✕, Fertig, daneben tippen): Verlaufseintrag wieder wegnehmen
+    const i = overlays.indexOf(o);
+    if (i < 0) return;
+    overlays.splice(i, 1);
+    // kurz warten: wird gleich ein neues Fenster geöffnet (andere Blase), bleibt der Eintrag stehen
+    setTimeout(() => { if (!overlays.length && histEntry) { histEntry = false; skipPop = true; history.back(); } }, 0);
+  };
+}
+addEventListener('popstate', () => {
+  if (skipPop) { skipPop = false; return; }
+  if (!histEntry) return;
+  histEntry = false;
+  overlays.pop()?.close();
+  if (overlays.length) { history.pushState({ ppOverlay: 1 }, ''); histEntry = true; }
+});
+for (const d of document.querySelectorAll('dialog')) {
+  let release = null;
+  new MutationObserver(() => {
+    if (d.open && !release) release = backable(() => (d.classList.contains('modal') ? closeSheet(d) : d.close()));
+  }).observe(d, { attributes: true, attributeFilter: ['open'] });
+  d.addEventListener('close', () => { release?.(); release = null; });
+}
 $('garageDone').addEventListener('click', () => closeSheet($('garageSheet')));
 $('garageBody').addEventListener('click', (e) => { const b = e.target.closest('[data-gnav]'); if (b) driveToGarage(b.dataset.gnav); });
 
@@ -1409,8 +1448,7 @@ function garagePriceSearchUrl(g) {
 const fmtChf = (x) => Number.isInteger(x) ? String(x) : x.toFixed(2);
 function durationLabel(min) {
   if (min >= 1440) return 'den ganzen Tag';
-  if (min < 60) return `${min} min`;
-  return `${min / 60} h`;
+  return fmtDur(min);
 }
 
 function garageState(g) {
@@ -1492,7 +1530,7 @@ function noLoopText(opts, dest) {
   const near = spotsWithin(state.spots, dest.lon, dest.lat, opts.maxWalk).filter(s => opts.cats.includes(s.cat));
   if (!near.length) return `Keine Strassenparkplätze der gewählten Arten innerhalb von ${opts.maxWalk} m Fussweg.`;
   const maxDur = Math.max(...near.map(s => s.dauer || 1440));
-  if (maxDur < opts.duration) return `In ${opts.maxWalk} m Umkreis darf man auf der Strasse höchstens ${maxDur >= 60 ? `${maxDur / 60} h` : `${maxDur} min`} parkieren – für ${opts.duration >= 1440 ? 'einen ganzen Tag' : `${opts.duration / 60} h`} bleibt nur das Parkhaus.`;
+  if (maxDur < opts.duration) return `In ${opts.maxWalk} m Umkreis darf man auf der Strasse höchstens ${fmtDur(maxDur)} parkieren – für ${opts.duration >= 1440 ? 'einen ganzen Tag' : fmtDur(opts.duration)} bleibt nur das Parkhaus.`;
   return `Keine passenden Strassenparkplätze innerhalb von ${opts.maxWalk} m Fussweg.`;
 }
 
@@ -1881,9 +1919,12 @@ for (const el of document.querySelectorAll('#settingsSheet input, #settingsSheet
 
 // Schnellfilter: Dauer-Chip öffnet ein Mini-Panel mit zwei Schiebern (Parkdauer, Fussweg).
 // Die Schieber steuern die "echten" Felder im Einstellungsfenster, damit Speichern/Neuplanen gleich bleibt.
-const DUR_STOPS = [30, 60, 120, 180, 240, 1440];
-const durShort = (d) => d >= 1440 ? 'Tag' : d < 60 ? `${d} min` : `${d / 60} h`;
-const durLong = (d) => d >= 1440 ? 'ganzer Tag' : d < 60 ? `${d} min` : `${d / 60} h`;
+// Bis 2 h in Viertelstunden (1 h 15 ist etwas anderes als 2 h: Preis und erlaubte Plätze), danach gröber.
+const DUR_STOPS = [15, 30, 45, 60, 75, 90, 105, 120, 150, 180, 210, 240, 300, 360, 480, 1440];
+// Kurz für den Knopf oben (muss mit den drei Zonen auf ein Handy passen): 75 → "1¼ h", 90 → "1½ h"
+const FRAC = { 15: '¼', 30: '½', 45: '¾' };
+const durShort = (d) => d >= 1440 ? 'Tag' : d < 60 ? `${d} min` : `${Math.floor(d / 60)}${FRAC[d % 60] || ''} h`;
+const durLong = (d) => d >= 1440 ? "ganzer Tag" : fmtDur(d);
 const durIdx = (d) => { const i = DUR_STOPS.findIndex(x => x >= d); return i < 0 ? DUR_STOPS.length - 1 : i; };
 function updateSummary() {
   const d = +$('duration').value, w = $('maxWalk').value;
@@ -1896,12 +1937,25 @@ function updateSummary() {
   $('durChip').classList.toggle('is-sure', $('sureMode').checked);
 }
 $('durChip').insertAdjacentHTML('afterbegin', icon('clock', 17, 'ic-clock') + icon('shield', 17, 'ic-sure'));
+// Pfeil nach unten: zeigt, dass sich hier etwas aufklappen lässt (Testpersonen haben die Uhr nicht als Knopf erkannt)
+$('durChip').insertAdjacentHTML('beforeend', icon('chevron', 14, 'ic-caret'));
+// Einmaliger Hinweis unter der Leiste, bis die Uhr zum ersten Mal angetippt wurde
+const COACH_KEY = 'parkpro.durHint';
+try { $('durCoach').hidden = !!localStorage.getItem(COACH_KEY); } catch { /* egal */ }
+document.body.classList.toggle('has-coach', !$('durCoach').hidden);
+$('durChip').addEventListener('click', () => {
+  $('durCoach').hidden = true; document.body.classList.remove('has-coach');
+  try { localStorage.setItem(COACH_KEY, '1'); } catch { /* egal */ }
+});
 $('openSettings').insertAdjacentHTML('afterbegin', icon('sliders', 17));
 $('openSettings').insertAdjacentHTML('beforeend', icon('chevron', 15));
 const pop = $('quickPop');
+let popRelease = null;
 function setPop(open) {
   if (open === !pop.hidden) return;
   pop.hidden = !open;
+  if (open) popRelease = backable(() => setPop(false));
+  else { popRelease?.(); popRelease = null; }
   $('durChip').setAttribute('aria-expanded', String(open));
   $('durChip').classList.toggle('is-open', open);
 }
@@ -1978,7 +2032,7 @@ handle.addEventListener('pointerup', (e) => {
   // Ohne Ziel ganz nach unten gewischt: Panel ausblenden (Antippen des Auto-Symbols holt es zurück)
   if (!state.dest && !nav && dy < -60 && (sheet.idx === 0 || h < ds[0] * 0.9)) {
     state.homeHidden = true; showPanel(false); setSheet(sheet.idx);
-    if (getParked()) status('Ausgeblendet – Auto-Symbol antippen zum Zurückholen', { ms: 2500 });
+
     return;
   }
   if (Math.abs(dy) > 40 && best === sheet.idx) best += dy > 0 ? 1 : -1;

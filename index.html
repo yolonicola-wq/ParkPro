@@ -76,10 +76,11 @@
         <label class="chip"><input type="checkbox" value="2" checked><i style="--c:#ea580c"></i>Gebühr</label>
       </div>
     </div>
+    <p class="coach" id="durCoach" hidden>Hier <b>Parkdauer, Fussweg</b> &amp; mehr einstellen</p>
     <div class="quick-pop" id="quickPop" hidden>
       <label class="qp-row"><span class="row-line"><span>Parkdauer</span><output id="qpDurOut">1 h</output></span>
-        <input id="qpDur" type="range" min="0" max="5" step="1" value="1" aria-label="Parkdauer">
-        <span class="qp-ticks" aria-hidden="true"><span>½ h</span><span>1 h</span><span>2 h</span><span>3 h</span><span>4 h</span><span>Tag</span></span>
+        <input id="qpDur" type="range" min="0" max="15" step="1" value="3" aria-label="Parkdauer">
+        <span class="qp-ticks" aria-hidden="true"><span style="--i:0">¼ h</span><span style="--i:3">1 h</span><span style="--i:7">2 h</span><span style="--i:11">4 h</span><span style="--i:15">Tag</span></span>
       </label>
       <label class="qp-row"><span class="row-line"><span>Max. Fussweg</span><output id="qpWalkOut">300 m</output></span>
         <input id="qpWalk" type="range" min="100" max="900" step="50" value="300" aria-label="Maximaler Fussweg">
@@ -89,6 +90,9 @@
       <button type="button" class="qp-more" id="openSettings" aria-haspopup="dialog"><span>Alle Einstellungen</span></button>
     </div>
   </header>
+
+  <!-- Nach unten weggewischtes Startpanel (Mein Auto, Anlässe) wieder hervorholen -->
+  <button type="button" id="homePeek" class="home-peek" hidden><span id="homePeekText">Anlässe</span></button>
 
   <aside id="panel" class="panel is-empty" aria-label="Planung">
     <button id="panelHandle" class="handle" aria-label="Panel-Grösse ändern"></button>
@@ -121,11 +125,21 @@
       <div class="group">
         <label class="row-item"><span>Parkdauer</span>
           <select id="duration">
+            <option value="15">bis 15 min</option>
             <option value="30">bis 30 min</option>
+            <option value="45">bis 45 min</option>
             <option value="60" selected>bis 1 h</option>
+            <option value="75">bis 1 h 15</option>
+            <option value="90">bis 1 h 30</option>
+            <option value="105">bis 1 h 45</option>
             <option value="120">bis 2 h</option>
+            <option value="150">bis 2 h 30</option>
             <option value="180">bis 3 h</option>
+            <option value="210">bis 3 h 30</option>
             <option value="240">bis 4 h</option>
+            <option value="300">bis 5 h</option>
+            <option value="360">bis 6 h</option>
+            <option value="480">bis 8 h</option>
             <option value="1440">ganzer Tag</option>
           </select>
         </label>

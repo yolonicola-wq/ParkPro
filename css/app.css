@@ -914,3 +914,36 @@ body.navigating .offline-pill { top: auto; bottom: calc(max(10px, env(safe-area-
 .pp-row { display: flex; gap: 8px; }
 .pp-row .btn { flex: 1; width: auto; }
 .pp .pp-go small { font-weight: 500; opacity: .85; margin-left: 4px; }
+
+/* Dauer-Knopf: sieht aus wie ein Aufklapp-Menü (Pfeil, farbiger Rand) */
+.quick .dur-chip { border-color: color-mix(in srgb, var(--accent) 55%, transparent); gap: 5px; }
+.dur-chip .ic-caret { color: var(--muted) !important; transform: rotate(90deg); transition: transform .2s; margin-left: -1px; }
+.dur-chip.is-open .ic-caret { transform: rotate(-90deg); }
+.coach {
+  position: relative; display: inline-block; margin: 2px 0 0; padding: 7px 12px; border-radius: 12px;
+  background: var(--accent-bg); color: #fff; font-size: .82rem; line-height: 1.3; box-shadow: 0 4px 14px rgba(0, 0, 0, .25);
+}
+.coach[hidden] { display: none; }
+.coach::before { content: ''; position: absolute; left: 22px; top: -6px; border: 6px solid transparent; border-top: 0; border-bottom-color: var(--accent-bg); }
+.suggestions:not([hidden]) ~ .coach { display: none; }
+/* Feinere Parkdauer: Beschriftungen an der passenden Stelle des Schiebers (16 Stufen) */
+.qp-ticks { position: relative; display: block; height: 1.1em; padding: 0; }
+.qp-ticks span { position: absolute; left: calc(14px + (100% - 28px) * var(--i) / 15); transform: translateX(-50%); white-space: nowrap; }
+/* Damit "1 h 15" + Pfeil und alle drei Zonen auf ein iPhone passen */
+@media (max-width: 420px) { .quick { gap: 5px; } .quick .chip { padding: 0 11px; gap: 6px; flex-shrink: 0; } .quick .dur-chip { gap: 4px; } }
+/* Knopf, der das weggewischte Startpanel zurückholt */
+.home-peek {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 34px); z-index: 5;
+  display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); padding: 0 16px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: inherit; font-size: .92rem; font-weight: 600;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .3); cursor: pointer;
+}
+.home-peek[hidden] { display: none; }
+.home-peek .ic-up { transform: rotate(-90deg); color: var(--accent); }
+/* Handy: Suchfeld und Filter über die ganze Breite, Kartenknöpfe darunter
+   (sonst passen Parkdauer + drei Zonen nicht neben die Knöpfe) */
+@media (max-width: 819px) {
+  .searchbar { right: 12px; max-width: none; }
+  .maplibregl-ctrl-top-right { top: calc(max(12px, env(safe-area-inset-top)) + 106px); }
+  body.has-coach .maplibregl-ctrl-top-right { top: calc(max(12px, env(safe-area-inset-top)) + 146px); }
+}

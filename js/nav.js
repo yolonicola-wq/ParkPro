@@ -630,6 +630,6 @@ function emptyFc() { return { type: 'FeatureCollection', features: [] }; }
 function fmtNav(m) { return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : m >= 200 ? `${Math.round(m / 50) * 50} m` : `${Math.max(0, Math.round(m / 10) * 10)} m`; }
 function roundSpeak(m) { return m >= 100 ? Math.round(m / 50) * 50 : Math.round(m / 10) * 10; }
 function lowerFirst(s) { return s.charAt(0).toLowerCase() + s.slice(1); }
-function fmtDur(min) { return min >= 60 ? `${min / 60} h` : `${min} min`; }
+function fmtDur(min) { return min < 60 ? `${min} min` : min % 60 ? `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}` : `${min / 60} h`; }
 function readMuted() { try { return localStorage.getItem('parkpro.muted') === '1'; } catch { return false; } }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
