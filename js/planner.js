@@ -171,6 +171,11 @@ export function rankGarages(garages, live, dest, opts) {
   return list;
 }
 
+/** Echte Zeit (ohne Gewichtung) bis ans Ziel via Parkhaus: hinfahren, parkieren, zu Fuss. */
+function garageTime(node, garage) {
+  return haversine(node.lon, node.lat, garage.lon, garage.lat) * 1.4 / DRIVE_SPEED + PARK_GARAGE + garage.walk / WALK_SPEED;
+}
+
 function fallbackCost(node, garage, opts) {
   if (!garage || !opts.allowGarage) return NO_FALLBACK;
   const drive = haversine(node.lon, node.lat, garage.lon, garage.lat) * 1.4 / DRIVE_SPEED;
@@ -188,7 +193,9 @@ export function planSearchLoop(graph, startNode, opts, garage) {
   const q = AREA_FULL[opts.pressure] ?? 0;
   // Erwartete Kosten = (1-q) · normale Suche + q · "Quartier voll": ganze Runde umsonst, dann Plan B.
   const evalJ = (cost, pnf, t, node) => (1 - q) * (cost + pnf * (t + fb[node])) + q * (t + fb[node]);
-  const init = { node: startNode, prevSeg: -1, prevEdge: -1, t: 0, cost: 0, pnf: 1, path: null, steps: 0 };
+  // Ankunft über eine bekannte Kante (aus der Anfahrt): kein sofortiges Wenden, Abbiegeverbote ab dort
+  const se = opts.startEdge ?? -1;
+  const init = { node: startNode, prevSeg: se >= 0 ? edges[se].seg : -1, prevEdge: se, t: 0, cost: 0, pnf: 1, path: null, steps: 0 };
   init.J = fb[startNode];
   let best = init;
   let bestRoute = null; // beste nicht-leere Runde (der Nutzer will zuerst auf der Strasse suchen)
@@ -229,7 +236,7 @@ export function planSearchLoop(graph, startNode, opts, garage) {
   // Wäre ein Parkhaus sofort günstiger, trotzdem die beste Strassenrunde planen (ohne Parkhaus-Ausweg) – mit Hinweis.
   if (!best.path && bestRoute && opts.allowGarage) {
     const r = planSearchLoop(graph, startNode, { ...opts, allowGarage: false }, null);
-    return { ...r, garageFaster: true, garageDirect: init.J };
+    return { ...r, garageFaster: true, garageDirect: init.J, garageSecs: garageTime(graph.nodes[startNode], garage) };
   }
   if (!best.path && bestRoute) best = bestRoute; // lohnt sich kaum – trotzdem die beste kurze Runde zeigen
 
@@ -240,16 +247,17 @@ export function planSearchLoop(graph, startNode, opts, garage) {
 
   const seenSegs = new Set();
   let dist = 0, spotsPassed = 0, reused = 0, maxWalk = 0;
+  const byCat = {}; // Plätze pro Art (Blaue Zone, weiss gratis, ...) auf der Runde
   for (const eid of route) {
     const e = edges[eid];
     dist += e.len;
     if (seenSegs.has(e.seg)) { reused++; continue; }
     seenSegs.add(e.seg);
     const v = segs[e.seg].val;
-    if (v) { spotsPassed += v.spots.length; maxWalk = Math.max(maxWalk, v.maxWalk); }
+    if (v) { spotsPassed += v.spots.length; for (const sp of v.spots) byCat[sp.cat] = (byCat[sp.cat] || 0) + 1; maxWalk = Math.max(maxWalk, v.maxWalk); }
   }
   return {
-    route, dist, driveTime: best.t, spotsPassed, reused, maxWalk,
+    route, dist, driveTime: best.t, spotsPassed, byCat, reused, maxWalk,
     pFound: (1 - q) * (1 - best.pnf), expectedTotal: best.J,
     garageFaster: false, garageDirect: init.J,
   };
@@ -262,3 +270,59 @@ export function pickStart(graph, dest, origin, nearestNode) {
 }
 
 export const CONSTANTS = { WALK_SPEED, SEARCH_SPEED, DETOUR };
+
+/**
+ * Wo beginnt die Suchrunde? Wir fahren die Anfahrt (Koordinaten Standort → Ziel) virtuell ab:
+ * Start ist der erste Strassenabschnitt mit passenden Plätzen in Gehdistanz – spätestens dort,
+ * wo man in Gehdistanz zum Ziel ist. Braucht evaluateSegments() vorher.
+ * Liefert { node, edge, reason: 'spots' | 'walk', name, distToDest } oder null.
+ */
+export function findEntry(graph, coords, dest, opts) {
+  const { segs, edges, proj } = graph;
+  const hot = segs.filter(s => s.val && s.xy?.length > 1);
+  // Anfahrt in ~10-m-Schritte zerlegen (nur der Teil im geladenen Strassennetz)
+  const pts = [];
+  for (let i = 1; i < coords.length; i++) {
+    const [a, b] = [coords[i - 1], coords[i]];
+    const len = haversine(a[0], a[1], b[0], b[1]);
+    const n = Math.max(1, Math.ceil(len / 10));
+    for (let k = 0; k < n; k++) pts.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+  }
+  if (coords.length) pts.push(coords[coords.length - 1]);
+  const xy = pts.map(([lon, lat]) => proj.toXY(lon, lat));
+  const segDist = (s, [px, py]) => {
+    let d = Infinity;
+    for (let j = 1; j < s.xy.length; j++) d = Math.min(d, pointSegDist(px, py, s.xy[j - 1][0], s.xy[j - 1][1], s.xy[j][0], s.xy[j][1]).d);
+    return d;
+  };
+  const nodeDist = (id, p) => Math.hypot(graph.nodes[id].x - p[0], graph.nodes[id].y - p[1]);
+  // Über welche Kante kommt man an Knoten `node` an? Die, deren Abschnitt den Punkten kurz davor am nächsten liegt.
+  const arrivingEdge = (node, i) => {
+    const back = xy[Math.max(0, i - 3)];
+    let best = -1, bd = 20;
+    for (const e of edges) {
+      if (e.to !== node) continue;
+      const d = segDist(segs[e.seg], back);
+      if (d < bd) { bd = d; best = e.id; }
+    }
+    return best;
+  };
+  for (let i = 0; i < pts.length; i++) {
+    const toDest = haversine(pts[i][0], pts[i][1], dest.lon, dest.lat);
+    if (toDest > (graph.radius || 750) - 30) continue;
+    let hit = null;
+    for (const s of hot) if (segDist(s, xy[i]) < 12) { hit = s; break; }
+    if (hit) {
+      // Einfahrt in den Abschnitt: der Endknoten, der weiter vom Punkt kurz danach entfernt ist (dort kommt man an)
+      const ahead = xy[Math.min(xy.length - 1, i + 3)];
+      const node = nodeDist(hit.a, ahead) > nodeDist(hit.b, ahead) ? hit.a : hit.b;
+      return { node, edge: arrivingEdge(node, i), reason: 'spots', name: hit.name || '', distToDest: toDest };
+    }
+    if (toDest <= opts.maxWalk) {
+      let node = -1, bd = Infinity;
+      for (const n of graph.nodes) { if (!graph.out[n.id].length) continue; const d = nodeDist(n.id, xy[i]); if (d < bd) { bd = d; node = n.id; } }
+      return node >= 0 ? { node, edge: arrivingEdge(node, i), reason: 'walk', name: '', distToDest: toDest } : null;
+    }
+  }
+  return null;
+}

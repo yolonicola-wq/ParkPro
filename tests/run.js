@@ -2,7 +2,9 @@
 import { streetPrice, garagePrice, loadTariffZones, isHighTariff, loadParking, loadQuartiere, quartierFactors, spotsWithin } from '../js/data.js';
 import { discTime, blueZoneUntil, deadline } from '../js/car.js';
 import { loadStreetGraph, snapSpots, nearestNode } from '../js/streets.js';
-import { evaluateSegments, planSearchLoop, PRESSURE } from '../js/planner.js';
+import { evaluateSegments, planSearchLoop, PRESSURE, findEntry } from '../js/planner.js';
+import { osrmRoute } from '../js/nav.js';
+import { haversine } from '../js/geo.js';
 
 const out = document.getElementById('out');
 let pass = 0, fail = 0;
@@ -87,6 +89,32 @@ for (const [name, lon, lat] of [['Selnau', 8.5317, 47.3713], ['Seefeld', 8.5525,
   check(`${name}: Fussweg ≤ Maximum`, r.maxWalk <= opts.maxWalk, `${Math.round(r.maxWalk)} m`);
   check(`${name}: Chance plausibel`, r.pFound > 0 && r.pFound < 1, r.pFound.toFixed(2));
 }
+section('Start der Suchrunde (Anfahrt vom HB)');
+try {
+  const dest = { lon: 8.5317, lat: 47.3713 }; // Selnau
+  const graph = await loadStreetGraph(dest.lon, dest.lat, 750);
+  graph.radius = 750;
+  snapSpots(graph, spotsWithin(spots, dest.lon, dest.lat, 800));
+  const opts = { cats: [0, 1, 2], duration: 60, maxWalk: 300, allowGarage: false, preferFree: false, pressure: 'hoch', garagePenalty: 0, qFactors: qf, streetPrice };
+  evaluateSegments(graph, dest, opts);
+  const appr = await osrmRoute({ lon: 8.5402, lat: 47.3779 }, dest);
+  const e = findEntry(graph, appr.coords, dest, opts);
+  check('Einstiegspunkt auf der Anfahrt gefunden', !!e, '');
+  if (e) {
+    const n = graph.nodes[e.node];
+    const minToRoute = Math.min(...appr.coords.map(c => haversine(c[0], c[1], n.lon, n.lat)));
+    check(`Start liegt an der Anfahrt (${Math.round(minToRoute)} m daneben, ${e.reason}${e.name ? ', ' + e.name : ''})`, minToRoute < 40);
+    check('Start nicht weiter vom Ziel als nötig (≤ Netz-Radius)', e.distToDest <= 750);
+    const r = planSearchLoop(graph, e.node, { ...opts, startEdge: e.edge >= 0 ? e.edge : undefined }, null);
+    check('Runde ab Einstieg geplant', r.route.length > 0);
+    if (e.edge >= 0 && r.route.length) {
+      check('Erste Abbiegung ab Anfahrt erlaubt', graph.turnAllowed(e.edge, r.route[0]));
+      check('Kein Wenden direkt beim Einstieg', graph.edges[r.route[0]].seg !== graph.edges[e.edge].seg);
+    }
+    check('Plätze pro Art gezählt', Object.values(r.byCat).reduce((a, b) => a + b, 0) === r.spotsPassed);
+  }
+} catch (err) { check('Anfahrt (OSRM) erreichbar', false, err.message); }
+
 check('Drucktabelle vollständig', ['tief', 'mittel', 'hoch'].every(k => PRESSURE[k]));
 
 const sum = document.getElementById('sum');

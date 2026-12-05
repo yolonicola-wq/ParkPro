@@ -511,3 +511,111 @@ body.navigating .status { top: auto; bottom: calc(max(10px, env(safe-area-inset-
 /* Kompass: nur sichtbar, wenn die Karte gedreht/geneigt ist; Tippen dreht nach Norden */
 .maplibregl-ctrl-compass { display: none !important; }
 body.map-rotated .maplibregl-ctrl-compass { display: block !important; animation: pop-in .25s var(--spring) both; }
+
+/* ======================================================================
+   Runde 2: Ergebnis-Karten, Parkhaus-Details, Sheets schliessen, Quellen
+   ====================================================================== */
+
+/* Plan A: auf einen Blick */
+.plan-sub { font-size: .84rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mixes { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.mix {
+  display: inline-flex; align-items: baseline; gap: 5px; padding: 5px 10px 5px 8px; border-radius: 999px; font-size: .86rem;
+  background: color-mix(in srgb, var(--c) 12%, var(--bg)); color: var(--fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 30%, transparent);
+}
+.mix::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--c); align-self: center; }
+.mix b { font-variant-numeric: tabular-nums; }
+.mix small { color: var(--muted); font-size: .8rem; }
+.start-line { display: flex; align-items: center; gap: 6px; }
+.start-line .ic { color: #16a34a; flex: none; margin: 0; }
+.callout {
+  display: flex; gap: 8px; align-items: flex-start; margin: 8px 0 2px; padding: 9px 11px; border-radius: 12px; font-size: .86rem; line-height: 1.35;
+  background: color-mix(in srgb, #f59e0b 14%, var(--bg)); color: var(--fg);
+}
+.callout .ic { color: #d97706; flex: none; margin-top: 1px; }
+.actions .btn.primary.grow, .actions .btn.grow { flex: 1 1 auto; }
+.actions .btn:not(.grow):has(> .ic:only-child) { min-width: var(--tap); padding: 0 12px; }
+details.more { margin-top: 8px; font-size: .84rem; color: var(--muted); }
+details.more summary { list-style: none; display: inline-flex; align-items: center; gap: 4px; min-height: 32px; cursor: pointer; color: var(--muted); font-weight: 500; }
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary .ic, details.tarif summary .ic { transition: transform .25s var(--ease); }
+details[open].more summary .ic, details[open].tarif summary .ic { transform: rotate(90deg); }
+details.more ul { margin: 2px 0 4px; padding-left: 18px; }
+details.more li { margin: 3px 0; }
+details[open] > ul, details[open] > .tarif-body { animation: fade-down .25s var(--ease); }
+@keyframes fade-down { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Parkhaus-Karten kompakt */
+.plan header .icon-btn { margin: -6px -6px -6px 0; color: var(--accent); }
+.plan header .icon-btn .ic { background: transparent; width: 32px; height: 32px; padding: 5px; }
+.g-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: .92rem; margin: 2px 0; }
+.g-facts span { display: inline-flex; align-items: center; gap: 4px; }
+.g-facts span:first-child { font-weight: 600; }
+.g-facts .ic { color: var(--muted); }
+
+/* Parkhaus-Details: ganzer Tarif als Tabelle */
+details.tarif { margin: 10px 0 0; color: var(--fg); font-size: .92rem; border-top: 1px solid var(--border); }
+details.tarif summary {
+  list-style: none; display: flex; justify-content: space-between; align-items: center; min-height: var(--tap);
+  color: var(--accent); font-weight: 500;
+}
+details.tarif summary::-webkit-details-marker { display: none; }
+.tarif-body { padding-bottom: 6px; }
+.tariff-block + .tariff-block { margin-top: 14px; }
+.tariff-block h4 { display: flex; align-items: center; gap: 6px; margin: 2px 0 6px; font-size: .9rem; font-weight: 600; }
+.tariff-block h4 .ic { color: var(--accent); }
+.tariff-block h4 small { margin-left: auto; font-weight: 400; color: var(--muted); font-size: .82rem; }
+.tariff-rows { display: grid; gap: 0 18px; }
+.tariff-rows.two { grid-template-columns: 1fr 1fr; }
+.tariff-rows div { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--border); font-size: .88rem; }
+.tariff-rows div span { color: var(--muted); }
+.tariff-rows div b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+@media (max-width: 360px) { .tariff-rows.two { grid-template-columns: 1fr; } }
+
+/* Ausstattung mit Symbolen */
+.feats { display: flex; flex-wrap: wrap; gap: 8px; }
+.feat {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px 7px 9px; border-radius: 12px;
+  background: var(--bg-soft); font-size: .88rem;
+}
+.feat .ic { color: var(--accent); flex: none; }
+.feat.neg { color: var(--muted); }
+.feat.neg .ic { color: #b45309; }
+.feat-line { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 2px; font-size: .88rem; color: var(--muted); }
+.feat-line .ic { flex: none; margin-top: 1px; color: var(--muted); }
+.feat-line b { color: var(--fg); font-weight: 600; }
+
+/* Sheets: animiert schliessen, Hintergrund ein-/ausblenden */
+.modal[open]::backdrop { animation: backdrop-in .3s ease both; }
+.modal[open].is-closing { animation: sheet-down .28s cubic-bezier(.4, 0, 1, 1) forwards; }
+.modal[open].is-closing::backdrop { animation: backdrop-out .28s ease forwards; }
+@keyframes sheet-down { to { transform: translateY(100%); } }
+@keyframes backdrop-in { from { opacity: 0; } }
+@keyframes backdrop-out { to { opacity: 0; } }
+@media (min-width: 820px) {
+  .modal[open].is-closing { animation-name: sheet-fade; }
+  @keyframes sheet-fade { to { transform: translateY(24px) scale(.98); opacity: 0; } }
+}
+
+/* Quellen-Pille (ersetzt MapLibre-Attribution) */
+.credits {
+  position: fixed; z-index: 3; right: max(10px, env(safe-area-inset-right));
+  bottom: calc(max(8px, env(safe-area-inset-bottom)) + 2px);
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 11px; border: 0; border-radius: 999px;
+  font: inherit; font-size: .74rem; color: var(--fg); cursor: pointer;
+  background: color-mix(in srgb, var(--bg) 80%, transparent); box-shadow: 0 1px 6px rgba(0, 0, 0, .18);
+  -webkit-backdrop-filter: saturate(180%) blur(14px); backdrop-filter: saturate(180%) blur(14px);
+}
+.credits::after { content: ''; position: absolute; inset: -8px; } /* grössere Tippfläche */
+.credits-more { color: var(--accent); font-weight: 600; }
+.credits { transition: bottom .3s var(--ease); }
+@media (max-width: 819px) { body.panel-open .credits { bottom: calc(var(--sheet-h, 40vh) + 8px); } }
+.link-row { color: inherit; text-decoration: none; }
+.link-row::after { content: '›'; color: var(--muted); font-size: 1.3rem; line-height: 1; }
+.tariff-rows h5 { grid-column: 1 / -1; margin: 10px 0 2px; font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.tariff-rows p { grid-column: 1 / -1; margin: 6px 0 2px; font-size: .84rem; color: var(--muted); }
+.stat b { white-space: nowrap; }
+details.more > summary::after { display: none; }
+@media (max-width: 819px) { html[data-sheet="2"] body.panel-open .credits { opacity: 0; pointer-events: none; } }
+.tariff-rows div.wide { grid-column: 1 / -1; }

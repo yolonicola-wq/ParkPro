@@ -117,8 +117,8 @@
         </label>
         <label class="row-item"><span>Suchrunde beginnt</span>
           <select id="startMode">
-            <option value="dest" selected>beim Ziel</option>
-            <option value="gps">bei mir</option>
+            <option value="auto" selected>wo ich ankomme</option>
+            <option value="dest">beim Ziel</option>
           </select>
         </label>
       </div>
@@ -126,6 +126,36 @@
         <label class="row-item"><span>Testfahrt anzeigen<small>Simulierte Fahrt zum Ausprobieren ohne Auto</small></span><input type="checkbox" class="switch" role="switch" id="testMode"></label>
       </div>
       <p class="sec-foot">Die Zonen wählst du direkt unter der Suche.</p>
+    </div>
+  </dialog>
+
+  <!-- Quellenangabe: lesbare Pille, Tippen öffnet alle Quellen -->
+  <button type="button" id="credits" class="credits" aria-haspopup="dialog"><span id="creditsText">© OpenStreetMap</span><span class="credits-more">Quellen</span></button>
+  <dialog id="creditsSheet" class="modal" aria-labelledby="creditsTitle">
+    <div class="modal-head">
+      <h2 id="creditsTitle">Quellen &amp; Daten</h2>
+      <button type="button" class="modal-done" id="creditsDone">Fertig</button>
+    </div>
+    <div class="modal-body">
+      <h3 class="sec">Karte</h3>
+      <div class="group">
+        <a class="row-item link-row" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener"><span>Kartendaten<small>© OpenStreetMap-Mitwirkende, ODbL</small></span></a>
+        <a class="row-item link-row" href="https://openfreemap.org" target="_blank" rel="noopener"><span>Kartenstil &amp; Kacheln<small>OpenFreeMap, © OpenMapTiles</small></span></a>
+        <a class="row-item link-row" href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener"><span>Luftbild<small>© swisstopo (SWISSIMAGE)</small></span></a>
+        <a class="row-item link-row" href="https://maplibre.org" target="_blank" rel="noopener"><span>Kartenanzeige<small>MapLibre GL JS</small></span></a>
+      </div>
+      <h3 class="sec">Parkieren</h3>
+      <div class="group">
+        <a class="row-item link-row" href="https://www.stadt-zuerich.ch/geodaten/" target="_blank" rel="noopener"><span>Strassenparkplätze, Tarifzonen, Quartiere<small>Stadt Zürich, Open Government Data</small></span></a>
+        <a class="row-item link-row" href="https://www.pls-zh.ch" target="_blank" rel="noopener"><span>Parkhäuser &amp; Live-Belegung<small>Parkleitsystem Zürich</small></span></a>
+        <a class="row-item link-row" href="https://www.bfe.admin.ch" target="_blank" rel="noopener"><span>Ladestationen<small>Bundesamt für Energie, ich-tanke-strom.ch</small></span></a>
+      </div>
+      <h3 class="sec">Suche &amp; Route</h3>
+      <div class="group">
+        <a class="row-item link-row" href="https://api3.geo.admin.ch" target="_blank" rel="noopener"><span>Adresssuche<small>geo.admin.ch, Photon (Komoot)</small></span></a>
+        <a class="row-item link-row" href="https://routing.openstreetmap.de" target="_blank" rel="noopener"><span>Anfahrt<small>OSRM (FOSSGIS)</small></span></a>
+      </div>
+      <p class="sec-foot">Die Chance, einen Platz zu finden, ist eine Schätzung. Signale vor Ort gehen immer vor.</p>
     </div>
   </dialog>
 
